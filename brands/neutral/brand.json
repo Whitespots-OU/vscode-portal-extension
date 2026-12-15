@@ -1,0 +1,11 @@
+{
+  "name": "security-portal",
+  "publisher": "security-portal",
+  "displayName": "Security Portal",
+  "description": "See the findings your Security Portal has for the current repository and scan your changes before you commit.",
+  "viewTitle": "Security Portal",
+  "galleryBanner": {
+    "color": "#2f5bd3",
+    "theme": "dark"
+  }
+}

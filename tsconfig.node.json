@@ -1,6 +1,7 @@
 {
   "extends": "@tsconfig/node22/tsconfig.json",
   "include": [
+    "brands/*/brand.json",
     "vite.config.*",
     "vitest.config.*",
     "cypress.config.*",
@@ -8,6 +9,8 @@
     "playwright.config.*",
     "build/**/*.ts",
     "src/models/**/*.ts",
+    "src/brand.ts",
+    "src/utils/OutputChannel.ts",
     "env-node.d.ts",
     "src/package.ts"
   ],
@@ -20,9 +23,14 @@
     "types": [
       "node"
     ],
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "@brand/*": [
+        "./brands/whitespots/*"
       ]
     }
   }

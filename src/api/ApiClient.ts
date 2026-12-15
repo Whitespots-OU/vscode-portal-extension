@@ -1,8 +1,6 @@
 import {ApiError, ApiErrorCancel, encodeQueryParams} from 'eco-vue-js/dist/utils/api'
 
-import {getPortalUrl, getSettings} from '@/models/Settings'
-import {SETTINGS_KEY_CAP} from '@/package'
-import {showErrorMessage} from '@/providers/TreeDataProviderFinding'
+import {getPortalUrl, getSettings, getToken} from '@/models/Settings'
 import {outputChannel} from '@/utils/OutputChannel'
 
 export const getURLParams = (params: RequestConfig['params']): string => {
@@ -27,17 +25,17 @@ function doFetch<R, D extends RequestData>(method: string, url: string, config?:
     const settings = getSettings()
 
     if (!settings.base.url) {
-      showErrorMessage(`Base URL is not set. Please, setup the extension in "${ SETTINGS_KEY_CAP }: Settings".`)
-      return Promise.reject()
+      reject(new Error('The portal URL is not set'))
+      return
     }
 
     if (!config?.noAuth) {
-      if (!settings.base.token) {
-        showErrorMessage(`Token is not set. Please, setup the extension in "${ SETTINGS_KEY_CAP }: Settings".`)
-        return Promise.reject()
+      if (!getToken()) {
+        reject(new Error('The portal token is not set'))
+        return
       }
 
-      headers.append('Authorization', 'Token ' + settings.base.token)
+      headers.append('Authorization', 'Token ' + getToken())
     }
 
     const params = config?.params ? '?' + getURLParams(config.params) : ''

@@ -1,0 +1,13 @@
+{
+  "name": "whitespots-application-security",
+  "publisher": "Whitespots",
+  "displayName": "Whitespots Application Security Portal",
+  "description": "An extension to integrate with the Security Portal and display vulnerabilities related to the current repository.",
+  "viewTitle": "Portal",
+  "repository": "https://github.com/Whitespots-OU/vscode-portal-extension",
+  "galleryBanner": {
+    "color": "#1c35f0",
+    "theme": "dark"
+  },
+  "docsUrl": "https://whitespots.io/docs/appsec-portal/integrations/ide"
+}

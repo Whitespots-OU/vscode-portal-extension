@@ -9,7 +9,7 @@ import {getFindingHoverMessage, getLocalFindingHoverMessage} from '@/utils/Findi
 import {outputChannel} from '@/utils/OutputChannel'
 import severityColors from '@/utils/severity'
 
-import {treeDataProviderFinding} from './TreeDataProviderFinding'
+import {portalFindingsInFile} from './TreeDataProviderFinding'
 
 const severityKeyMap: Record<Severity, keyof typeof severityColors> = {
   [Severity.INFO]: 'info',
@@ -69,16 +69,14 @@ const portalEntries = (findings: Finding[], editor: TextEditor, merged: Set<numb
   return result
 }
 
-const addLocalEntries = (result: Map<number, LineEntry[]>, findings: LocalScanFinding[], portalFindings: Finding[], editor: TextEditor) => {
+const addLocalEntries = (result: Map<number, LineEntry[]>, findings: LocalScanFinding[], editor: TextEditor) => {
   for (const finding of findings) {
     if (finding.line === null || finding.line > editor.document.lineCount) continue
-
-    const portalFinding = portalFindings.find(item => item.id === finding.finding_id)
 
     result.set(finding.line, [...result.get(finding.line) ?? [], {
       severity: finding.severityLevel,
       outdated: false,
-      message: prefix => getLocalFindingHoverMessage(finding, portalFinding, prefix),
+      message: prefix => getLocalFindingHoverMessage(finding, {prefix}),
     }])
   }
 }
@@ -96,9 +94,8 @@ export const applyDecorationsFinding = () => {
 
   if (!editor) return
 
-  const path = workspace.asRelativePath(editor.document.uri, false)
-  const portalFindings = treeDataProviderFinding.groupList[path] ?? []
-  const localFindings = localFindingsInFile(path)
+  const portalFindings = portalFindingsInFile(editor.document.uri)
+  const localFindings = localFindingsInFile(editor.document.uri)
 
   if (!getSettings().personalization.highlight || (!portalFindings.length && !localFindings.length)) {
     resetDecorations()
@@ -107,7 +104,7 @@ export const applyDecorationsFinding = () => {
 
   const entries = portalEntries(portalFindings, editor, new Set(localFindings.flatMap(item => item.finding_id ?? [])))
 
-  addLocalEntries(entries, localFindings, portalFindings, editor)
+  addLocalEntries(entries, localFindings, editor)
 
   const decorationsBySeverity = emptyBySeverity()
   const changedDecorationsBySeverity = emptyBySeverity()
@@ -128,7 +125,7 @@ export const applyDecorationsFinding = () => {
     target[sorted[0].severity].push({range: editor.document.lineAt(line - 1).range, hoverMessage: message})
   }
 
-  outputChannel.appendLine(`Applying finding decorations for file ${ path }`)
+  outputChannel.appendLine(`Applying finding decorations for file ${ workspace.asRelativePath(editor.document.uri) }`)
 
   severityList.forEach(severity => {
     editor.setDecorations(severityDecorationMap[severity], decorationsBySeverity[severity])

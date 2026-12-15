@@ -1,7 +1,6 @@
 import {defineConfig} from 'vite'
 
-import {URL, fileURLToPath} from 'url'
-
+import {alias} from './build/brand'
 import {pluginPackage} from './build/pluginPackage'
 
 export default defineConfig({
@@ -20,9 +19,7 @@ export default defineConfig({
     minify: false,
   },
   resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
+    alias,
   },
   define: {
     'process.env.NODE_ENV': '"production"',

@@ -1,43 +1,52 @@
 import {Diagnostic, DiagnosticSeverity, Position, Range, Uri, languages} from 'vscode'
 
-import {type RunnerFinding, isFindingShown, verdictTitle} from './RunnerEvents'
+import {getPortalUrl} from '@/models/Settings'
 
-const SOURCE = 'auditor-cli'
+import {type LocalScanFinding, localFindingUri, localScan, onDidChangeLocalScan} from './LocalScanResults'
+import {verdictTitle} from './RunnerEvents'
 
-export const localScanDiagnostics = languages.createDiagnosticCollection(SOURCE)
+export const localScanDiagnostics = languages.createDiagnosticCollection('auditor-cli')
 
-const findingRange = (finding: RunnerFinding): Range => {
+const findingRange = (finding: LocalScanFinding): Range => {
   const line = Math.max((finding.line ?? 1) - 1, 0)
 
   return new Range(new Position(line, 0), new Position(line, Number.MAX_SAFE_INTEGER))
 }
 
-const toDiagnostic = (finding: RunnerFinding, scanType: string): Diagnostic => {
+const diagnosticCode = (finding: LocalScanFinding): Diagnostic['code'] => {
+  if (finding.finding_id !== null) {
+    return {value: `finding ${ finding.finding_id }`, target: Uri.parse(`${ getPortalUrl() }/findings/${ finding.finding_id }`)}
+  }
+
+  const [rule] = finding.rule_ids
+
+  if (rule !== undefined) return {value: `rule ${ rule }`, target: Uri.parse(`${ getPortalUrl() }/autovalidator/rule/${ rule }`)}
+}
+
+const toDiagnostic = (finding: LocalScanFinding): Diagnostic => {
   const diagnostic = new Diagnostic(
     findingRange(finding),
-    `${ finding.name } [${ finding.severity }, ${ verdictTitle(finding) }]`,
+    `${ finding.name } (${ finding.severity.toLowerCase() }, ${ verdictTitle(finding) })`,
     DiagnosticSeverity.Error,
   )
 
-  diagnostic.source = `${ SOURCE } · ${ scanType }`
+  diagnostic.source = finding.scanType
+  diagnostic.code = diagnosticCode(finding)
 
   return diagnostic
 }
 
-export const addFindingDiagnostics = (root: Uri, scanType: string, findings: RunnerFinding[]) => {
+const updateDiagnostics = () => {
   const byFile = new Map<string, Diagnostic[]>()
 
-  for (const finding of findings) {
-    if (!finding.file_path || !finding.blocking || !isFindingShown(finding)) continue
+  for (const finding of localScan.findings) {
+    const uri = finding.blocking ? localFindingUri(finding)?.toString() : undefined
 
-    const uri = Uri.joinPath(root, finding.file_path).toString()
-
-    byFile.set(uri, [...byFile.get(uri) ?? [], toDiagnostic(finding, scanType)])
+    if (uri) byFile.set(uri, [...byFile.get(uri) ?? [], toDiagnostic(finding)])
   }
 
-  for (const [uri, diagnostics] of byFile) {
-    const parsed = Uri.parse(uri)
-
-    localScanDiagnostics.set(parsed, [...localScanDiagnostics.get(parsed) ?? [], ...diagnostics])
-  }
+  localScanDiagnostics.clear()
+  localScanDiagnostics.set([...byFile].map(([uri, diagnostics]) => [Uri.parse(uri), diagnostics]))
 }
+
+onDidChangeLocalScan(updateDiagnostics)

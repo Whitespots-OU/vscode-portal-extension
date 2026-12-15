@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" font-family="var(--vscode-font-family, sans-serif)" font-size="15">
+  <rect x="10" y="10" width="380" height="236" rx="8" fill="var(--vscode-sideBar-background, #252526)" stroke="var(--vscode-widget-border, #454545)"/>
+  <text x="26" y="38" fill="var(--vscode-sideBarTitle-foreground, #bbb)" font-size="12" letter-spacing="1">FINDINGS</text>
+  <text x="26" y="72" fill="var(--vscode-foreground, #ccc)">⌄ Your changes</text>
+  <text x="150" y="72" fill="var(--vscode-descriptionForeground, #999)">2 blocking</text>
+  <text x="44" y="102" fill="var(--vscode-foreground, #ccc)">⌄ payments.js</text>
+  <circle cx="72" cy="127" r="6" fill="none" stroke="var(--vscode-list-errorForeground, #f88070)" stroke-width="2"/>
+  <text x="86" y="132" fill="var(--vscode-foreground, #ccc)">Stripe API Key</text>
+  <text x="220" y="132" fill="var(--vscode-descriptionForeground, #999)">line 4 · 🟠 High</text>
+  <circle cx="72" cy="157" r="6" fill="none" stroke="var(--vscode-list-errorForeground, #f88070)" stroke-width="2"/>
+  <text x="86" y="162" fill="var(--vscode-foreground, #ccc)">SQL injection</text>
+  <text x="220" y="162" fill="var(--vscode-descriptionForeground, #999)">line 18 · 🔴 Critical</text>
+  <text x="26" y="200" fill="var(--vscode-foreground, #ccc)">⌄ Portal findings</text>
+  <text x="160" y="200" fill="var(--vscode-descriptionForeground, #999)">12</text>
+  <text x="44" y="228" fill="var(--vscode-foreground, #ccc)">› server/auth.ts</text>
+  <rect x="10" y="262" width="380" height="28" fill="var(--vscode-statusBar-background, #007acc)"/>
+  <text x="24" y="281" fill="var(--vscode-statusBar-foreground, #fff)" font-size="14">⊗ 2 blocking</text>
+</svg>

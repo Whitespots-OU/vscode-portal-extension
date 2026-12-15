@@ -30,4 +30,12 @@ export default [
       'jsonc/no-comments': 'off',
     },
   },
+
+  {
+    name: 'app/theme-variable-svgs',
+    files: ['assets/walkthrough/*.svg'],
+    rules: {
+      'svgo/svgo': 'off',
+    },
+  },
 ]

@@ -1,22 +1,26 @@
-import {type ExtensionContext, Uri, commands, window, workspace} from 'vscode'
+import {type ExtensionContext, Uri, commands, env, window, workspace} from 'vscode'
 
-import AutovalidatorApi, {type QueryParamsAutovalidatorRule} from './api/modules/AutovalidatorApi'
-import FindingApi from './api/modules/FindingApi'
-import {AutovalidatorAction} from './models/Autovalidator'
-import {getPortalUrl, parseSettingsSetup, setupSettings} from './models/Settings'
-import {TriageStatus} from './models/TriageStatus'
+import {brand} from './brand'
+import {disconnect, initToken, moveLegacyToken, parseSettingsSetup} from './models/Settings'
 import {CommandName, SETTINGS_KEY} from './package'
 import {checkFindings} from './providers/CheckFindings'
+import {registerCodeActionsFinding} from './providers/CodeActionsFinding'
+import {connect, setupSettings} from './providers/Connect'
 import {applyDecorationsFinding} from './providers/DecorationsFinding'
-import {treeDataProviderFinding} from './providers/TreeDataProviderFinding'
+import {registerFilterFindings} from './providers/FilterFindings'
+import {registerFindingActions} from './providers/FindingActions'
+import {registerFindingDetails} from './providers/FindingDetails'
+import {registerFixWithAi} from './providers/FixWithAi'
+import {registerRejectFinding} from './providers/RejectFinding'
+import {GroupBy, restoreGroupBy, setGroupBy} from './providers/TreeDataProviderFinding'
 import {ScanSelection, installPreCommitHook, scanLocally, showRunnerLog} from './runner/LocalScan'
 import {setContext} from './utils/Context'
-import {getGitEmail} from './utils/GitConfig'
 import {outputChannel} from './utils/OutputChannel'
-import WorkspaceState from './utils/WorkspaceState'
 
-export function activate(context: ExtensionContext) {
+export async function activate(context: ExtensionContext) {
   setContext(context)
+
+  await initToken(context)
 
   commands.registerCommand(CommandName.SETUP, setupSettings)
 
@@ -38,6 +42,10 @@ export function activate(context: ExtensionContext) {
     commands.executeCommand('workbench.action.openSettings', SETTINGS_KEY)
   })
 
+  commands.registerCommand(CommandName.CONNECT, connect)
+
+  commands.registerCommand(CommandName.DISCONNECT, disconnect)
+
   commands.registerCommand(CommandName.CHECK_FINDINGS, checkFindings)
 
   commands.registerCommand(CommandName.SCAN_CHANGES, () => scanLocally(ScanSelection.CHANGES))
@@ -48,160 +56,30 @@ export function activate(context: ExtensionContext) {
 
   commands.registerCommand(CommandName.SHOW_RUNNER_LOG, showRunnerLog)
 
-  commands.registerCommand(CommandName.REJECT_FINDING, async (findingId: number) => {
-    outputChannel.appendLine(`Reject finding ${ findingId }`)
+  context.subscriptions.push(
+    ...registerFindingDetails(),
+    ...registerFindingActions(),
+    ...registerFixWithAi(),
+    ...registerRejectFinding(),
+    ...registerCodeActionsFinding(),
+    ...registerFilterFindings(),
+    commands.registerCommand(CommandName.GROUP_BY_FILE, () => setGroupBy(GroupBy.FILE)),
+    commands.registerCommand(CommandName.GROUP_BY_SEVERITY, () => setGroupBy(GroupBy.SEVERITY)),
+  )
 
-    const email = await getGitEmail()
+  const docsUrl = brand.docsUrl
+  if (docsUrl) context.subscriptions.push(commands.registerCommand(CommandName.OPEN_DOCS, () => env.openExternal(Uri.parse(docsUrl))))
 
-    await Promise.all([
-      FindingApi.setStatus(findingId, TriageStatus.REJECTED, undefined),
-      FindingApi.addTag(findingId, {name: 'rejected_by_developer'}),
-      email ? FindingApi.addTag(findingId, {name: email}) : undefined,
-    ])
-      .then(() => {
-        window.showInformationMessage(`Rejected finding ${ findingId }`)
-
-        const index = WorkspaceState.findingList.findIndex(item => item.id === findingId)
-
-        if (index !== -1) {
-          WorkspaceState.findingList.splice(index, 1)
-          
-          treeDataProviderFinding.updateList()
-
-          applyDecorationsFinding()
-        }
-      })
-      .catch(() => {
-        const message = `Failed to reject finding ${ findingId }`
-
-        outputChannel.appendLine(message)
-        window.showErrorMessage(message)
-      })
-  })
-
-  commands.registerCommand(CommandName.REJECT_FINDING_FOREVER, async (findingId: number) => {
-    findingId = Number(findingId)
-
-    if (!Number.isInteger(findingId)) {
-      window.showErrorMessage('Not a valid finding ID')
-
-      return
-    }
-
-    const finding = WorkspaceState.findingList.find(item => item.id === findingId)
-
-    if (!finding) {
-      window.showErrorMessage('Finding is not found')
-
-      return
-    }
-
-    if (!finding.file_path) {
-      window.showErrorMessage('Finding has no file path to create an instruction for')
-
-      return
-    }
-
-    const queryParams: QueryParamsAutovalidatorRule = {action_choices: `${ AutovalidatorAction.REJECT }`, search: `"${ finding.name }" "${ finding.file_path }"`}
-
-    const rules = await AutovalidatorApi
-      .get(queryParams)
-      .catch(() => {
-        const message = 'Failed to check validator rules'
-        outputChannel.appendLine(message)
-        window.showErrorMessage(message)
-      })
-
-    if (!rules) {
-      outputChannel.appendLine('Failed to get validator rules list')
-      return
-    }
-
-    const filtered = rules.data.results.filter(item =>
-      item.instructions[0]?.field === 'Finding__name' &&
-        item.instructions[0]?.value === finding.name && 
-        item.instructions[1]?.field === 'Finding__file_path' &&
-        item.instructions[1]?.value === finding.file_path,
-    )
-
-    if (filtered.length !== 0) {
-      const rulesLink = `${ getPortalUrl() }/autovalidator?${ new URLSearchParams(queryParams).toString() }`
-
-      const message = `Found ${ filtered.length } rule${ filtered.length === 1 ? '' : 's' } for this finding`
-      outputChannel.appendLine(message)
-      window.showErrorMessage(message, 'View Rules').then(selection => {
-        if (selection === 'View Rules') commands.executeCommand('vscode.open', Uri.parse(rulesLink))
-      })
-
-      return
-    }
-
-    const title = `in ${ finding.file_path }`
-
-    outputChannel.appendLine(`Forever reject findings ${ title }`)
-
-    const email = await getGitEmail()
-
-    await AutovalidatorApi
-      .create({
-        id: undefined as never,
-        is_active: true,
-        action_choices: AutovalidatorAction.REJECT,
-        instructions: [
-          {
-            id: undefined as never,
-            field: 'Finding__name',
-            value: finding.name,
-            negate: false,
-            regex: false,
-          },
-          {
-            id: undefined as never,
-            field: 'Finding__file_path',
-            value: finding.file_path,
-            negate: false,
-            regex: false,
-          },
-        ],
-        tags: ['rejected_by_developer', ...(email ? [email] : [])],
-        groups: [],
-        allow_all_products: true,
-        issues_auto_create_on_verify: false,
-        affected_products_cluster: null,
-        read_only: false,
-      })
-      .then(response => {
-        const url = Uri.parse(`${ getPortalUrl() }/autovalidator/rule/${ response.data.id }`)
-
-        window.showInformationMessage(`Created rule to reject findings ${ title }`, 'View Rule').then(selection => {
-          if (selection === 'View Rule') commands.executeCommand('vscode.open', url)
-        })
-
-        const length = WorkspaceState.findingList.length
-
-        const filtered = WorkspaceState.findingList.filter(item => item.name !== finding.name || item.file_path !== finding.file_path)
-
-        if (filtered.length !== length) {
-          WorkspaceState.findingList = filtered
-
-          outputChannel.appendLine(`Findings count changed from ${ length } to ${ filtered.length }`)
-
-          treeDataProviderFinding.updateList()
-
-          applyDecorationsFinding()
-        }
-
-        commands.executeCommand(CommandName.REJECT_FINDING, findingId)
-      })
-      .catch(() => {
-        const message = `Failed to forever reject findings ${ title }`
-
-        outputChannel.appendLine(message)
-        window.showErrorMessage(message)
-      })
-  })
+  restoreGroupBy()
 
   commands.executeCommand(CommandName.CHECK_FINDINGS)
+
+  workspace.onDidChangeConfiguration(event => {
+    if (event.affectsConfiguration(`${ SETTINGS_KEY }.base.token`)) moveLegacyToken()
+    if (event.affectsConfiguration(`${ SETTINGS_KEY }.base`) || event.affectsConfiguration(`${ SETTINGS_KEY }.filter`)) commands.executeCommand(CommandName.CHECK_FINDINGS)
+  }, null, context.subscriptions)
+
+  workspace.onDidChangeWorkspaceFolders(() => commands.executeCommand(CommandName.CHECK_FINDINGS), null, context.subscriptions)
 
   window.onDidChangeActiveTextEditor(applyDecorationsFinding, null, context.subscriptions)
 

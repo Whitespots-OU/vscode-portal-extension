@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" font-family="var(--vscode-font-family, sans-serif)" font-size="15">
+  <rect x="10" y="10" width="380" height="110" rx="8" fill="var(--vscode-quickInput-background, #252526)" stroke="var(--vscode-widget-border, #454545)"/>
+  <text x="200" y="38" text-anchor="middle" fill="var(--vscode-foreground, #ccc)">Connect (1/2)</text>
+  <rect x="24" y="54" width="352" height="32" rx="4" fill="var(--vscode-input-background, #3c3c3c)" stroke="var(--vscode-focusBorder, #007fd4)"/>
+  <text x="36" y="75" fill="var(--vscode-input-foreground, #ccc)">https://portal.example.com</text>
+  <text x="24" y="108" fill="var(--vscode-descriptionForeground, #999)" font-size="13">External URL of your portal</text>
+  <rect x="10" y="135" width="380" height="90" rx="8" fill="var(--vscode-quickInput-background, #252526)" stroke="var(--vscode-widget-border, #454545)"/>
+  <text x="200" y="163" text-anchor="middle" fill="var(--vscode-foreground, #ccc)">Connect (2/2)</text>
+  <rect x="24" y="179" width="352" height="32" rx="4" fill="var(--vscode-input-background, #3c3c3c)" stroke="var(--vscode-widget-border, #454545)"/>
+  <text x="36" y="201" fill="var(--vscode-input-foreground, #ccc)" letter-spacing="3">••••••••••••••••</text>
+  <circle cx="24" cy="262" r="11" fill="var(--vscode-testing-iconPassed, #73c991)"/>
+  <path d="M18.5 262l4 4 7.5-7.5" fill="none" stroke="var(--vscode-editor-background, #1e1e1e)" stroke-width="2.5"/>
+  <text x="44" y="267" fill="var(--vscode-foreground, #ccc)">Connected as you</text>
+</svg>

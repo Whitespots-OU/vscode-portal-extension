@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" font-family="var(--vscode-editor-font-family, monospace)" font-size="15">
+  <rect x="10" y="10" width="380" height="280" rx="8" fill="var(--vscode-terminal-background, var(--vscode-panel-background, #1e1e1e))" stroke="var(--vscode-widget-border, #454545)"/>
+  <text x="26" y="40" fill="var(--vscode-sideBarTitle-foreground, #bbb)" font-family="var(--vscode-font-family, sans-serif)" font-size="12" letter-spacing="1">TERMINAL</text>
+  <text x="26" y="80" fill="var(--vscode-terminal-ansiGreen, #23d18b)">$</text>
+  <text x="42" y="80" fill="var(--vscode-terminal-foreground, #ccc)">git commit</text>
+  <text x="26" y="114" fill="var(--vscode-terminal-foreground, #ccc)">Scanning staged changes</text>
+  <text x="26" y="140" fill="var(--vscode-terminal-foreground, #ccc)">2 of 2 jobs done</text>
+  <text x="26" y="180" fill="var(--vscode-terminal-ansiRed, #f14c4c)">✗ 1 blocking finding</text>
+  <text x="26" y="206" fill="var(--vscode-terminal-foreground, #ccc)">  Stripe API Key</text>
+  <text x="26" y="232" fill="var(--vscode-terminal-foreground, #ccc)">  payments.js:4</text>
+  <text x="26" y="268" fill="var(--vscode-terminal-ansiRed, #f14c4c)">Commit stopped</text>
+</svg>

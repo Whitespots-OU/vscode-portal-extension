@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" font-family="var(--vscode-editor-font-family, monospace)" font-size="15">
+  <rect x="10" y="10" width="380" height="280" rx="8" fill="var(--vscode-editor-background, #1e1e1e)" stroke="var(--vscode-widget-border, #454545)"/>
+  <text x="26" y="44" fill="var(--vscode-editorLineNumber-foreground, #858585)">4</text>
+  <text x="64" y="44" fill="var(--vscode-editor-foreground, #d4d4d4)">'sk_live_51H8…'</text>
+  <path d="M64 50q4 4 8 0t8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0 8 0" fill="none" stroke="var(--vscode-editorError-foreground, #f14c4c)" stroke-width="1.5"/>
+  <text x="38" y="45" font-size="15">💡</text>
+  <g font-family="var(--vscode-font-family, sans-serif)">
+    <rect x="30" y="66" width="340" height="206" rx="6" fill="var(--vscode-editorWidget-background, #252526)" stroke="var(--vscode-editorWidget-border, #454545)"/>
+    <text x="44" y="90" fill="var(--vscode-descriptionForeground, #999)" font-size="12">Quick Fix</text>
+    <rect x="34" y="100" width="332" height="30" rx="4" fill="var(--vscode-list-activeSelectionBackground, #04395e)"/>
+    <text x="48" y="120" fill="var(--vscode-list-activeSelectionForeground, #fff)">✦ Fix with AI</text>
+    <text x="48" y="154" fill="var(--vscode-foreground, #ccc)">Details</text>
+    <text x="48" y="186" fill="var(--vscode-foreground, #ccc)">Open in portal</text>
+    <text x="48" y="218" fill="var(--vscode-foreground, #ccc)">Reject</text>
+    <text x="48" y="250" fill="var(--vscode-foreground, #ccc)">Always reject</text>
+  </g>
+</svg>

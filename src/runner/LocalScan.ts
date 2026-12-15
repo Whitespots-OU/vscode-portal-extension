@@ -3,12 +3,25 @@ import {type CancellationToken, type Progress, ProgressLocation, StatusBarAlignm
 import {spawn} from 'child_process'
 import {createInterface} from 'readline'
 
-import {getPortalUrl, getSettings} from '@/models/Settings'
-import {CommandName} from '@/package'
+import {getPortalUrl, getToken} from '@/models/Settings'
+import {CommandName, ViewName} from '@/package'
 import {outputChannel} from '@/utils/OutputChannel'
 
-import {addFindingDiagnostics, localScanDiagnostics} from './LocalScanDiagnostics'
-import {addLocalScanFindings, finishLocalScan, finishLocalScanJob, setLocalScanJobs, setLocalScanStep, startLocalScan, startLocalScanJob} from './LocalScanResults'
+import './LocalScanDiagnostics'
+import {
+  LocalScanStatus,
+  addLocalScanFindings,
+  finishLocalScan,
+  finishLocalScanJob,
+  localScan,
+  localScanActivity,
+  localScanProgress,
+  onDidChangeLocalScan,
+  setLocalScanJobs,
+  setLocalScanStep,
+  startLocalScan,
+  startLocalScanJob,
+} from './LocalScanResults'
 import {RUNNER_PROTOCOL, type RunnerEvent, parseRunnerEvent} from './RunnerEvents'
 import {ensureRunner} from './RunnerInstaller'
 
@@ -19,22 +32,30 @@ export enum ScanSelection {
 
 const EXIT_BLOCKING = 1
 
+const SHOW_FINDINGS = 'Show Findings'
+const SHOW_PROBLEMS = 'Show Problems'
+const SHOW_LOG = 'Show Log'
+
 const runnerLog = window.createOutputChannel('auditor-cli', 'log')
 
 const statusBar = window.createStatusBarItem(StatusBarAlignment.Left)
-statusBar.command = CommandName.SCAN_CHANGES
 
-const showStatus = (text: string, tooltip: string) => {
+const showStatus = (text: string, tooltip: string, command: string) => {
   statusBar.text = text
   statusBar.tooltip = tooltip
+  statusBar.command = command
   statusBar.show()
 }
+
+const showFindings = () => commands.executeCommand(`${ ViewName.FINDINGS }.focus`)
+
+const plural = (count: number, word: string) => `${ count } ${ word }${ count === 1 ? '' : 's' }`
 
 const runnerEnv = (): NodeJS.ProcessEnv => {
   return {
     ...process.env,
     AUDITOR_CLI_URL: getPortalUrl(),
-    AUDITOR_CLI_TOKEN: getSettings().base.token,
+    AUDITOR_CLI_TOKEN: getToken(),
   }
 }
 
@@ -44,13 +65,16 @@ const findWorkspaceFolder = (): WorkspaceFolder | undefined => {
   return (active && workspace.getWorkspaceFolder(active)) || workspace.workspaceFolders?.[0]
 }
 
+const imageName = (image: string): string => image.slice(image.lastIndexOf('/') + 1)
+
 type ScanResult = {
   exitCode: number | null
+  cancelled: boolean
   blocking: number
   errors: string[]
 }
 
-const handleEvent = (folder: WorkspaceFolder, event: RunnerEvent, result: ScanResult, progress: Progress<{message?: string}>) => {
+const handleEvent = (event: RunnerEvent, result: ScanResult) => {
   switch (event.event) {
     case 'plan':
       if (event.protocol !== RUNNER_PROTOCOL) runnerLog.appendLine(`Unexpected runner protocol ${ event.protocol }`)
@@ -59,12 +83,9 @@ const handleEvent = (folder: WorkspaceFolder, event: RunnerEvent, result: ScanRe
       setLocalScanJobs(event.jobs.length)
       break
     case 'image_pull':
-      progress.report({message: `pulling ${ event.image }`})
-      setLocalScanStep(`pulling ${ event.image }`)
+      setLocalScanStep(`Downloading ${ imageName(event.image) }`)
       break
     case 'job_started':
-      progress.report({message: event.job})
-      showStatus(`$(sync~spin) ${ event.job }`, 'auditor-cli is scanning')
       startLocalScanJob(event.job)
       runnerLog.appendLine(`▶ ${ event.job }`)
       break
@@ -76,11 +97,9 @@ const handleEvent = (folder: WorkspaceFolder, event: RunnerEvent, result: ScanRe
       runnerLog.appendLine(`[${ event.job }] ${ event.line }`)
       break
     case 'report':
-      progress.report({message: `checking ${ event.scan_type }`})
-      setLocalScanStep(`checking ${ event.scan_type }`)
+      setLocalScanStep(`Checking ${ event.scan_type } results`)
       break
     case 'findings':
-      addFindingDiagnostics(folder.uri, event.scan_type, event.findings ?? [])
       addLocalScanFindings(event.scan_type, event.findings ?? [])
       runnerLog.appendLine(`check ${ event.scan_type }: ${ JSON.stringify(event.counts) }, ${ event.blocking } blocking`)
       break
@@ -98,18 +117,21 @@ const handleEvent = (folder: WorkspaceFolder, event: RunnerEvent, result: ScanRe
   }
 }
 
-const runScan = (runner: string, folder: WorkspaceFolder, selection: ScanSelection, progress: Progress<{message?: string}>, token: CancellationToken) => {
+const runScan = (runner: string, folder: WorkspaceFolder, selection: ScanSelection, token: CancellationToken) => {
   return new Promise<ScanResult>((resolve, reject) => {
     const args = ['run', '--json', ...(selection === ScanSelection.STAGED ? ['--staged'] : [])]
     const child = spawn(runner, args, {cwd: folder.uri.fsPath, env: runnerEnv()})
-    const result: ScanResult = {exitCode: null, blocking: 0, errors: []}
+    const result: ScanResult = {exitCode: null, cancelled: false, blocking: 0, errors: []}
 
-    token.onCancellationRequested(() => child.kill())
+    token.onCancellationRequested(() => {
+      result.cancelled = true
+      child.kill()
+    })
 
     createInterface({input: child.stdout}).on('line', line => {
       const event = parseRunnerEvent(line)
 
-      if (event) handleEvent(folder, event, result, progress)
+      if (event) handleEvent(event, result)
       else runnerLog.appendLine(line)
     })
 
@@ -123,28 +145,57 @@ const runScan = (runner: string, folder: WorkspaceFolder, selection: ScanSelecti
   })
 }
 
-const reportResult = (result: ScanResult) => {
-  finishLocalScan(result.exitCode === 0 || result.exitCode === EXIT_BLOCKING ? undefined : result.errors.at(-1) ?? `auditor-cli exited with ${ result.exitCode }`)
+const failureMessage = (result: ScanResult) => result.errors.at(-1) ?? `auditor-cli exited with ${ result.exitCode }`
 
-  if (result.exitCode === 0) {
-    showStatus('$(shield) clean', 'auditor-cli: no blocking findings in your changes')
+const reportFailure = (message: string) => {
+  finishLocalScan(LocalScanStatus.FAILED, message)
+  showStatus('$(warning) Scan failed', `Local scan failed: ${ message }`, CommandName.SHOW_RUNNER_LOG)
+  window.showErrorMessage(`Local scan failed: ${ message }`, SHOW_LOG)
+    .then(selection => {
+      if (selection) runnerLog.show()
+    })
+}
+
+const reportResult = (result: ScanResult) => {
+  if (result.cancelled) {
+    finishLocalScan(LocalScanStatus.CANCELLED)
+    showStatus('$(circle-slash) Scan cancelled', 'Scan your changes again', CommandName.SCAN_CHANGES)
     return
   }
 
-  if (result.exitCode === EXIT_BLOCKING) {
-    showStatus(`$(error) ${ result.blocking } blocking`, 'auditor-cli: blocking findings in your changes')
-    window.showWarningMessage(`${ result.blocking } blocking finding${ result.blocking === 1 ? '' : 's' } in your changes`, 'Show Problems')
+  if (result.exitCode !== 0 && result.exitCode !== EXIT_BLOCKING) {
+    reportFailure(failureMessage(result))
+    return
+  }
+
+  finishLocalScan(LocalScanStatus.DONE)
+
+  const found = localScan.findings.length
+
+  if (result.exitCode === 0) {
+    showStatus('$(pass) No blocking findings', 'No blocking findings in your changes. Scan again', CommandName.SCAN_CHANGES)
+    window.showInformationMessage(found ? `${ plural(found, 'finding') } in your changes, none blocking` : 'No findings in your changes', ...found ? [SHOW_FINDINGS] : [])
       .then(selection => {
-        if (selection) commands.executeCommand('workbench.actions.view.problems')
+        if (selection) showFindings()
       })
     return
   }
 
-  showStatus('$(warning) scan failed', result.errors.join('\n') || 'auditor-cli failed')
-  window.showErrorMessage(`Local scan failed: ${ result.errors.at(-1) ?? `auditor-cli exited with ${ result.exitCode }` }`, 'Show Log')
+  const blocking = plural(result.blocking, 'blocking finding')
+
+  showStatus(`$(error) ${ result.blocking } blocking`, `${ blocking } in your changes. Show them`, `${ ViewName.FINDINGS }.focus`)
+  window.showErrorMessage(`${ blocking } in your changes`, SHOW_FINDINGS, SHOW_PROBLEMS)
     .then(selection => {
-      if (selection) runnerLog.show()
+      if (selection === SHOW_FINDINGS) showFindings()
+      if (selection === SHOW_PROBLEMS) commands.executeCommand('workbench.actions.view.problems')
     })
+}
+
+const reportProgress = (progress: Progress<{message?: string}>) => {
+  const message = [localScanProgress(), localScanActivity()].filter(Boolean).join(' · ')
+
+  progress.report({message})
+  showStatus(`$(sync~spin) Scanning ${ localScan.jobs ? `${ localScan.finished }/${ localScan.jobs }` : '' }`.trimEnd(), message, CommandName.SHOW_RUNNER_LOG)
 }
 
 export const showRunnerLog = () => runnerLog.show()
@@ -160,31 +211,33 @@ export const scanLocally = async (selection: ScanSelection) => {
   const folder = findWorkspaceFolder()
 
   if (!folder) {
-    window.showErrorMessage('No opened workspace folders.')
+    window.showErrorMessage('Open a folder to scan your changes.')
     return
   }
 
   running = true
 
   await window.withProgress(
-    {location: ProgressLocation.Notification, title: selection === ScanSelection.STAGED ? 'Scanning staged changes' : 'Scanning changes', cancellable: true},
+    {location: ProgressLocation.Notification, title: selection === ScanSelection.STAGED ? 'Scanning staged changes' : 'Scanning your changes', cancellable: true},
     async (progress, token) => {
-      progress.report({message: 'preparing auditor-cli'})
-      localScanDiagnostics.clear()
-      startLocalScan(folder.uri)
+      const subscription = onDidChangeLocalScan(() => reportProgress(progress))
 
-      const runner = await ensureRunner()
+      const result = await (async () => {
+        startLocalScan(folder.uri)
 
-      runnerLog.appendLine(`$ ${ runner } run --json${ selection === ScanSelection.STAGED ? ' --staged' : '' }`)
+        const runner = await ensureRunner()
 
-      reportResult(await runScan(runner, folder, selection, progress, token))
+        runnerLog.appendLine(`$ ${ runner } run --json${ selection === ScanSelection.STAGED ? ' --staged' : '' }`)
+
+        return await runScan(runner, folder, selection, token)
+      })().finally(() => subscription.dispose())
+
+      reportResult(result)
     },
   )
     .then(undefined, (error: Error) => {
       outputChannel.appendLine(`Local scan failed: ${ error.message }`)
-      finishLocalScan(error.message)
-      showStatus('$(warning) scan failed', error.message)
-      window.showErrorMessage(`Local scan failed: ${ error.message }`)
+      reportFailure(error.message)
     })
     .then(() => {
       running = false
@@ -209,13 +262,13 @@ export const installPreCommitHook = async () => {
   const folder = findWorkspaceFolder()
 
   if (!folder) {
-    window.showErrorMessage('No opened workspace folders.')
+    window.showErrorMessage('Open a folder to install the pre-commit hook.')
     return
   }
 
   const confirmed = await window.showInformationMessage(
-    'Install a pre-commit hook that runs auditor-cli on staged changes? It logs auditor-cli in to the portal with your token, stored in the OS keychain.',
-    {modal: true},
+    'Install a pre-commit hook that scans staged changes?',
+    {modal: true, detail: 'Each commit runs auditor-cli on the staged changes and stops on blocking findings. auditor-cli signs in to the portal with your token, stored in the OS keychain.'},
     'Install',
   )
 
@@ -224,14 +277,17 @@ export const installPreCommitHook = async () => {
   try {
     const runner = await ensureRunner()
 
-    runnerLog.appendLine(await runOnce(runner, ['login', '--url', getPortalUrl()], folder.uri.fsPath, getSettings().base.token + '\n'))
+    runnerLog.appendLine(await runOnce(runner, ['login', '--url', getPortalUrl()], folder.uri.fsPath, getToken() + '\n'))
     runnerLog.appendLine(await runOnce(runner, ['hook', 'install'], folder.uri.fsPath))
 
-    window.showInformationMessage('Pre-commit hook installed')
+    window.showInformationMessage('Pre-commit hook installed: commits with blocking findings will stop.')
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 
     outputChannel.appendLine(`Failed to install the pre-commit hook: ${ message }`)
-    window.showErrorMessage(`Failed to install the pre-commit hook: ${ message }`)
+    window.showErrorMessage(`Failed to install the pre-commit hook: ${ message }`, SHOW_LOG)
+      .then(selection => {
+        if (selection) runnerLog.show()
+      })
   }
 }

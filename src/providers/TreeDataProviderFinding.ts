@@ -1,29 +1,66 @@
-import {type Command, type Event, EventEmitter, Range, ThemeColor, ThemeIcon, type TreeDataProvider, TreeItem, TreeItemCollapsibleState, Uri, window} from 'vscode'
+import {type Command, type Event, EventEmitter, Range, ThemeColor, ThemeIcon, type TreeDataProvider, TreeItem, TreeItemCollapsibleState, Uri, commands, window, workspace} from 'vscode'
 
 import WorkspaceState from '@/utils/WorkspaceState'
 
-import {type Finding, getFindingAbsolutePath} from '@/models/Finding'
-import {type Severity, severityEmojiMap, severityTitleMap} from '@/models/Severity'
+import {type Finding, getFindingUri} from '@/models/Finding'
+import {isConfigured} from '@/models/Settings'
+import {Severity, severityEmojiMap, severityList, severityTitleMap} from '@/models/Severity'
 import {triageStatusTitleMap} from '@/models/TriageStatus'
 import {CommandName, ViewName} from '@/package'
-import {type LocalScanFinding, LocalScanStatus, compareLocalFindings, localFindingIds, localScan, onDidChangeLocalScan} from '@/runner/LocalScanResults'
+import {
+  type LocalScanFinding,
+  LocalScanStatus,
+  compareLocalFindings,
+  countLabel,
+  localFindingIds,
+  localFindingUri,
+  localScan,
+  localScanActivity,
+  localScanProgress,
+  localScanTime,
+  onDidChangeLocalScan,
+} from '@/runner/LocalScanResults'
 import {verdictTitle} from '@/runner/RunnerEvents'
+import {context} from '@/utils/Context'
 import {getFindingHoverMessage, getLocalFindingHoverMessage} from '@/utils/FindingMessage'
+import {PortalStatus, onDidChangePortalStatus, portal} from '@/utils/PortalStatus'
+
+import {findingContextValue} from './FindingActions'
 
 enum Section {
   LOCAL = 'local',
   PORTAL = 'portal',
 }
 
+export enum GroupBy {
+  FILE = 'file',
+  SEVERITY = 'severity',
+}
+
+type Notice = {
+  label: string
+  icon: ThemeIcon
+  description?: string
+  tooltip?: string
+  command?: Command
+}
+
 type Node =
   | {kind: 'section', section: Section}
-  | {kind: 'file', section: Section.LOCAL, path: string, findings: LocalScanFinding[]}
-  | {kind: 'file', section: Section.PORTAL, path: string, findings: Finding[]}
+  | {kind: 'file', section: Section.LOCAL, uri: string, findings: LocalScanFinding[]}
+  | {kind: 'file', section: Section.PORTAL, uri: string, findings: Finding[]}
+  | {kind: 'severity', section: Section.LOCAL, severity: Severity, findings: LocalScanFinding[]}
+  | {kind: 'severity', section: Section.PORTAL, severity: Severity, findings: Finding[]}
   | {kind: 'local', finding: LocalScanFinding}
   | {kind: 'portal', finding: Finding}
-  | {kind: 'scan'}
-  | {kind: 'progress'}
-  | {kind: 'clean'}
+  | {kind: 'notice', notice: Notice}
+
+const SHOW_LOG: Command = {command: CommandName.SHOW_RUNNER_LOG, title: 'Show local scan log'}
+const SCAN: Command = {command: CommandName.SCAN_CHANGES, title: 'Scan changes locally'}
+const REFRESH: Command = {command: CommandName.CHECK_FINDINGS, title: 'Refresh findings'}
+
+const passIcon = () => new ThemeIcon('pass', new ThemeColor('testing.iconPassed'))
+const errorIcon = () => new ThemeIcon('error', new ThemeColor('list.errorForeground'))
 
 const openAt = (uri: Uri, line: number | null): Command => ({
   command: 'vscode.open',
@@ -32,47 +69,57 @@ const openAt = (uri: Uri, line: number | null): Command => ({
 })
 
 const getCommandFindingOpen = (value: Finding): Command | undefined => {
-  const filePath = getFindingAbsolutePath(value)
+  const uri = getFindingUri(value)
 
-  return filePath === null ? undefined : openAt(Uri.file(filePath), value.line)
+  return uri === null ? undefined : openAt(uri, value.line)
 }
 
 const getCommandLocalFindingOpen = (value: LocalScanFinding): Command | undefined => {
-  if (!localScan.root || !value.file_path) return undefined
+  const uri = localFindingUri(value)
 
-  return openAt(Uri.joinPath(localScan.root, value.file_path), value.line)
+  return uri && openAt(uri, value.line)
 }
 
-const groupByPath = <T>(list: T[], path: (item: T) => string | null): Record<string, T[]> => {
+const groupByKey = <T>(list: T[], key: (item: T) => string | undefined): Record<string, T[]> => {
   return list.reduce<Record<string, T[]>>((result, current) => {
-    const key = path(current)
+    const value = key(current)
 
-    if (key !== null) (result[key] ??= []).push(current)
+    if (value !== undefined) (result[value] ??= []).push(current)
 
     return result
   }, {})
 }
 
-const sortedPaths = (group: Record<string, unknown[]>): string[] => {
-  return Object.keys(group).sort((a, b) => a > b ? 1 : a < b ? -1 : 0)
+const groupBySeverity = <T>(list: T[], severity: (item: T) => Severity): [Severity, T[]][] => {
+  return severityList.map(level => [level, list.filter(item => severity(item) === level)] as [Severity, T[]]).filter(([, items]) => items.length)
+}
+
+const relativePath = (uri: string): string => workspace.asRelativePath(Uri.parse(uri), (workspace.workspaceFolders?.length ?? 0) > 1)
+
+const sortedUris = (group: Record<string, unknown[]>): string[] => {
+  return Object.keys(group).map(uri => [uri, relativePath(uri)]).sort((a, b) => a[1] > b[1] ? 1 : a[1] < b[1] ? -1 : 0).map(([uri]) => uri)
 }
 
 const severityLabel = (severity: Severity): string => `${ severityEmojiMap[severity] } ${ severityTitleMap[severity] }`
 
-const findingDescription = (line: number | null, severity: Severity, ...details: string[]): string => {
-  return [...(line === null ? [] : [`L${ line }`]), severityLabel(severity), ...details].join(' · ')
+const GROUP_BY_KEY = 'groupBy'
+
+export let groupBy = GroupBy.FILE
+
+const findingDescription = (uri: Uri | undefined | null, line: number | null, severity: Severity, ...details: string[]): string => {
+  if (groupBy === GroupBy.SEVERITY) {
+    const place = uri ? relativePath(uri.toString()) + (line === null ? '' : `:${ line }`) : ''
+
+    return [place, ...details].filter(Boolean).join(' · ')
+  }
+
+  return [...(line === null ? [] : [`line ${ line }`]), severityLabel(severity), ...details].join(' · ')
 }
 
 const comparePortalFindings = (a: Finding, b: Finding): number => b.severity - a.severity || (a.line ?? 0) - (b.line ?? 0)
 
-const progressLabel = (): string => {
-  if (!localScan.jobs) return 'Preparing'
-
-  return `Scanning, ${ localScan.finished } of ${ localScan.jobs } jobs done`
-}
-
 const localFindingIcon = (finding: LocalScanFinding): ThemeIcon => {
-  if (finding.blocking) return new ThemeIcon('error', new ThemeColor('list.errorForeground'))
+  if (finding.blocking) return errorIcon()
   if (finding.verdict === 'known') return new ThemeIcon('info')
 
   return new ThemeIcon('warning', new ThemeColor('list.warningForeground'))
@@ -80,29 +127,107 @@ const localFindingIcon = (finding: LocalScanFinding): ThemeIcon => {
 
 const localSectionDescription = (): string => {
   const count = localScan.findings.length
-  const blocking = localScan.blocking ? `, ${ localScan.blocking } blocking` : ''
+  const found = count ? countLabel(count, localScan.blocking) : ''
 
   switch (localScan.status) {
     case LocalScanStatus.IDLE:
-      return 'not scanned'
+      return 'not scanned yet'
     case LocalScanStatus.RUNNING:
-      return `scanning${ count ? ` · ${ count }${ blocking }` : '' }`
+      return found ? `scanning · ${ found }` : 'scanning'
+    case LocalScanStatus.CANCELLED:
+      return 'scan cancelled'
     case LocalScanStatus.FAILED:
-      return `scan failed${ count ? ` · ${ count }${ blocking }` : '' }`
+      return found ? `scan failed · ${ found }` : 'scan failed'
     case LocalScanStatus.DONE:
-      return `${ count }${ blocking } · ${ localScan.finishedAt?.toLocaleTimeString() ?? '' }`
+      return `${ found || 'no findings' } · ${ localScanTime() }`
   }
 }
 
-const expandedElements = new Set<string>([Section.LOCAL, Section.PORTAL])
+const localNotices = (): Notice[] => {
+  switch (localScan.status) {
+    case LocalScanStatus.IDLE:
+      return [{label: 'Scan your changes', icon: new ThemeIcon('play'), tooltip: 'Run auditor-cli on your uncommitted changes and check what it finds against the portal', command: SCAN}]
+    case LocalScanStatus.RUNNING:
+      return [{label: ['Scanning', localScanProgress()].filter(Boolean).join(' · '), icon: new ThemeIcon('sync~spin'), description: localScanActivity(), tooltip: 'Show the auditor-cli log', command: SHOW_LOG}]
+    case LocalScanStatus.CANCELLED:
+      return [{label: 'Scan cancelled', icon: new ThemeIcon('circle-slash'), description: 'scan again', command: SCAN}]
+    case LocalScanStatus.FAILED:
+      return [
+        {label: 'Scan failed', icon: errorIcon(), description: localScan.error, tooltip: localScan.error, command: SHOW_LOG},
+        {label: 'Scan again', icon: new ThemeIcon('play'), command: SCAN},
+      ]
+    case LocalScanStatus.DONE:
+      return localScan.findings.length ? [] : [{label: 'No findings in your changes', icon: passIcon()}]
+  }
+}
+
+const portalNotice = (count: number): Notice | undefined => {
+  switch (portal.status) {
+    case PortalStatus.LOADING:
+      return count ? undefined : {label: 'Loading findings', icon: new ThemeIcon('loading~spin')}
+    case PortalStatus.NO_REPOSITORY:
+      return {label: portal.message ?? 'No git repository', icon: new ThemeIcon('info')}
+    case PortalStatus.NOT_FOUND:
+      return {label: (workspace.workspaceFolders?.length ?? 0) > 1 ? 'These folders are not in the portal' : 'This repository is not in the portal', icon: new ThemeIcon('info'), tooltip: portal.message}
+    case PortalStatus.FAILED:
+      return {label: 'Could not load findings', icon: errorIcon(), description: portal.message, tooltip: portal.message, command: REFRESH}
+    case PortalStatus.LOADED:
+      if (portal.message) return {label: portal.message, icon: new ThemeIcon('info')}
+
+      return count ? undefined : {label: 'No open findings for this repository', icon: passIcon()}
+  }
+}
+
+const portalSectionDescription = (count: number): string => {
+  switch (portal.status) {
+    case PortalStatus.LOADING:
+      return 'loading'
+    case PortalStatus.LOADED:
+      if (!count) return ''
+
+      return WorkspaceState.findingsCount > count ? `${ count } of ${ WorkspaceState.findingsCount }` : String(count)
+    default:
+      return ''
+  }
+}
+
+const describe = (item: TreeItem): TreeItem => {
+  const label = typeof item.label === 'string' ? item.label : item.label?.label
+
+  item.accessibilityInformation ??= {label: [label, item.description].filter(Boolean).join(', ')}
+
+  return item
+}
+
+const blockingCount = (node: Extract<Node, {findings: unknown}>): number => {
+  return node.section === Section.LOCAL ? node.findings.filter(finding => finding.blocking).length : 0
+}
+
+const toggledElements = new Set<string>()
 
 const nodeId = (node: Node): string | undefined => {
   if (node.kind === 'section') return node.section
-  if (node.kind === 'file') return `${ node.section }:${ node.path }`
+  if (node.kind === 'file') return `${ node.section }:${ node.uri }`
+  if (node.kind === 'severity') return `${ node.section }:severity:${ node.severity }`
+}
+
+const expandedByDefault = (node: Node) => {
+  if (node.kind === 'section') return true
+  if (node.kind === 'severity') return node.section === Section.LOCAL || node.severity >= Severity.HIGH
+
+  return node.kind === 'file' && node.section === Section.LOCAL
 }
 
 const collapsible = (node: Node): TreeItemCollapsibleState => {
-  return expandedElements.has(nodeId(node) ?? '') ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.Collapsed
+  return expandedByDefault(node) !== toggledElements.has(nodeId(node) ?? '') ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.Collapsed
+}
+
+const setExpanded = (node: Node, expanded: boolean) => {
+  const id = nodeId(node)
+
+  if (!id) return
+  if (expanded === expandedByDefault(node)) toggledElements.delete(id)
+  else toggledElements.add(id)
 }
 
 class TreeDataProviderFinding implements TreeDataProvider<Node> {
@@ -113,17 +238,16 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
 
   constructor() {
     onDidChangeLocalScan(() => this.refresh())
+    onDidChangePortalStatus(() => this.refresh())
   }
 
   public updateList() {
-    this.groupList = groupByPath(WorkspaceState.findingList, item => item.file_path)
+    this.groupList = groupByKey(WorkspaceState.findingList, item => getFindingUri(item)?.toString())
 
     this.updateHeader()
   }
 
   public updateHeader() {
-    setMessage(undefined)
-
     this._onDidChangeTreeData.fire()
   }
 
@@ -138,40 +262,50 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
   }
 
   getTreeItem(node: Node): TreeItem {
+    return describe(this.createTreeItem(node))
+  }
+
+  private createTreeItem(node: Node): TreeItem {
     switch (node.kind) {
       case 'section': {
         const local = node.section === Section.LOCAL
-        const item = new TreeItem(local ? 'In your changes' : 'Portal', collapsible(node))
+        const item = new TreeItem(local ? 'Your changes' : 'Portal findings', collapsible(node))
 
         item.id = node.section
         item.iconPath = new ThemeIcon(local ? 'git-commit' : 'cloud')
-        item.description = local ? localSectionDescription() : `${ this.portalCount() } / ${ WorkspaceState.findingsCount }`
-        item.tooltip = local ? 'auditor-cli results for your uncommitted changes, checked against the portal' : 'Findings the portal has for this repository'
+        item.description = local ? localSectionDescription() : portalSectionDescription(this.portalCount())
+        item.tooltip = local ? 'What auditor-cli finds in your uncommitted changes, checked against the portal' : 'Findings the portal has for this repository'
 
         return item
       }
       case 'file': {
-        const item = new TreeItem(node.path, collapsible(node))
-
-        const blocking = node.section === Section.LOCAL ? node.findings.filter(finding => finding.blocking).length : 0
+        const item = new TreeItem(relativePath(node.uri), collapsible(node))
 
         item.id = nodeId(node)
-
-        item.description = blocking ? `${ node.findings.length } · ${ blocking } blocking` : String(node.findings.length)
-        item.resourceUri = Uri.file(node.path)
+        item.description = countLabel(node.findings.length, blockingCount(node))
+        item.resourceUri = Uri.parse(node.uri)
         item.iconPath = ThemeIcon.File
+
+        return item
+      }
+      case 'severity': {
+        const item = new TreeItem(severityLabel(node.severity), collapsible(node))
+
+        item.id = nodeId(node)
+        item.description = countLabel(node.findings.length, blockingCount(node))
 
         return item
       }
       case 'local': {
         const {finding} = node
         const item = new TreeItem(finding.name)
-        const portalFinding = WorkspaceState.findingList.find(value => value.id === finding.finding_id)
 
         item.iconPath = localFindingIcon(finding)
-        item.description = findingDescription(finding.line, finding.severityLevel, verdictTitle(finding), ...(finding.blocking ? ['blocking'] : []))
-        item.tooltip = getLocalFindingHoverMessage(finding, portalFinding)
+        item.description = findingDescription(localFindingUri(finding), finding.line, finding.severityLevel, verdictTitle(finding))
+        item.tooltip = getLocalFindingHoverMessage(finding, {named: true})
         item.command = getCommandLocalFindingOpen(finding)
+        item.contextValue = findingContextValue(node)
+        item.accessibilityInformation = {label: [finding.name, ...finding.blocking ? ['blocking'] : [], item.description].join(', ')}
 
         return item
       }
@@ -179,39 +313,21 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
         const {finding} = node
         const item = new TreeItem(finding.name)
 
-        item.description = findingDescription(finding.line, finding.severity, triageStatusTitleMap[finding.current_sla_level], ...(localFindingIds().has(finding.id) ? ['in your changes'] : []))
+        item.description = findingDescription(getFindingUri(finding), finding.line, finding.severity, triageStatusTitleMap[finding.current_sla_level], ...(localFindingIds().has(finding.id) ? ['in your changes'] : []))
         item.tooltip = getFindingHoverMessage(finding, false)
         item.command = getCommandFindingOpen(finding)
+        item.contextValue = findingContextValue(node)
 
         return item
       }
-      case 'scan': {
-        const failed = localScan.status === LocalScanStatus.FAILED
-        const item = new TreeItem(failed ? 'Scan failed' : 'Scan your changes')
+      case 'notice': {
+        const {notice} = node
+        const item = new TreeItem(notice.label)
 
-        item.iconPath = failed ? new ThemeIcon('error', new ThemeColor('list.errorForeground')) : new ThemeIcon('play')
-        item.description = failed ? 'show log' : undefined
-        item.tooltip = localScan.error
-        item.command = failed
-          ? {command: CommandName.SHOW_RUNNER_LOG, title: 'Show local scan log'}
-          : {command: CommandName.SCAN_CHANGES, title: 'Scan changes locally'}
-
-        return item
-      }
-      case 'progress': {
-        const item = new TreeItem(progressLabel())
-
-        item.iconPath = new ThemeIcon('sync~spin')
-        item.description = localScan.step ?? localScan.running.join(', ')
-        item.tooltip = 'Show the auditor-cli log'
-        item.command = {command: CommandName.SHOW_RUNNER_LOG, title: 'Show local scan log'}
-
-        return item
-      }
-      case 'clean': {
-        const item = new TreeItem('No findings in your changes')
-
-        item.iconPath = new ThemeIcon('pass', new ThemeColor('testing.iconPassed'))
+        item.iconPath = notice.icon
+        item.description = notice.description
+        item.tooltip = notice.tooltip
+        item.command = notice.command
 
         return item
       }
@@ -219,12 +335,13 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
   }
 
   getChildren(node?: Node): Node[] {
-    if (!node) return [{kind: 'section', section: Section.LOCAL}, {kind: 'section', section: Section.PORTAL}]
+    if (!node) return isConfigured() ? [{kind: 'section', section: Section.LOCAL}, {kind: 'section', section: Section.PORTAL}] : []
 
     switch (node.kind) {
       case 'section':
         return node.section === Section.LOCAL ? this.localChildren() : this.portalChildren()
       case 'file':
+      case 'severity':
         return node.section === Section.LOCAL
           ? [...node.findings].sort(compareLocalFindings).map(finding => ({kind: 'local', finding}))
           : [...node.findings].sort(comparePortalFindings).map(finding => ({kind: 'portal', finding}))
@@ -233,23 +350,32 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
     }
   }
 
-  private localChildren(): Node[] {
-    const group = groupByPath(localScan.findings, finding => finding.file_path)
-    const files: Node[] = sortedPaths(group).map(path => ({kind: 'file', section: Section.LOCAL, path, findings: group[path]}))
-    switch (localScan.status) {
-      case LocalScanStatus.IDLE:
-        return [{kind: 'scan'}]
-      case LocalScanStatus.RUNNING:
-        return [{kind: 'progress'}, ...files]
-      case LocalScanStatus.FAILED:
-        return [{kind: 'scan'}, ...files]
-      case LocalScanStatus.DONE:
-        return files.length ? files : [{kind: 'clean'}]
+  private localGroups(): Node[] {
+    if (groupBy === GroupBy.SEVERITY) {
+      return groupBySeverity(localScan.findings, finding => finding.severityLevel).map(([severity, findings]) => ({kind: 'severity', section: Section.LOCAL, severity, findings}))
     }
+
+    const group = groupByKey(localScan.findings, finding => localFindingUri(finding)?.toString())
+
+    return sortedUris(group).map(uri => ({kind: 'file', section: Section.LOCAL, uri, findings: group[uri]}))
+  }
+
+  private portalGroups(): Node[] {
+    if (groupBy === GroupBy.SEVERITY) {
+      return groupBySeverity(Object.values(this.groupList).flat(), finding => finding.severity).map(([severity, findings]) => ({kind: 'severity', section: Section.PORTAL, severity, findings}))
+    }
+
+    return sortedUris(this.groupList).map(uri => ({kind: 'file', section: Section.PORTAL, uri, findings: this.groupList[uri]}))
+  }
+
+  private localChildren(): Node[] {
+    return [...localNotices().map(notice => ({kind: 'notice', notice}) as const), ...this.localGroups()]
   }
 
   private portalChildren(): Node[] {
-    return sortedPaths(this.groupList).map(path => ({kind: 'file', section: Section.PORTAL, path, findings: this.groupList[path]}))
+    const notice = portalNotice(this.portalCount())
+
+    return [...notice ? [{kind: 'notice', notice} as const] : [], ...this.portalGroups()]
   }
 }
 
@@ -259,45 +385,17 @@ const viewFindings = window.createTreeView(ViewName.FINDINGS, {
   treeDataProvider: treeDataProviderFinding,
 })
 
-viewFindings.onDidExpandElement(e => {
-  const id = nodeId(e.element)
+viewFindings.onDidExpandElement(e => setExpanded(e.element, true))
 
-  if (id) expandedElements.add(id)
-})
+viewFindings.onDidCollapseElement(e => setExpanded(e.element, false))
 
-viewFindings.onDidCollapseElement(e => {
-  const id = nodeId(e.element)
+export const portalFindingsInFile = (uri: Uri): Finding[] => treeDataProviderFinding.groupList[uri.toString()] ?? []
 
-  if (id) expandedElements.delete(id)
-})
-
-let interval: NodeJS.Timeout | null = null
-
-export const stopLoading = () => {
-  if (interval) clearInterval(interval)
+export const setGroupBy = (value: GroupBy) => {
+  groupBy = value
+  context.globalState.update(GROUP_BY_KEY, value)
+  commands.executeCommand('setContext', 'portal.groupBy', value)
+  treeDataProviderFinding.updateHeader()
 }
 
-export const setLoading = () => {
-  stopLoading()
-
-  const message = 'Loading '
-  let counter = 1
-
-  interval = setInterval(() => {
-    viewFindings.message = message + '.'.repeat(counter)
-    if (counter < 3) counter++
-    else counter = 1
-  }, 300)
-}
-
-export const setMessage = (value: string | undefined) => {
-  stopLoading()
-
-  viewFindings.message = value
-}
-
-export const showErrorMessage = (text: string) => {
-  window.showErrorMessage(text)
-
-  setMessage(text)
-}
+export const restoreGroupBy = () => setGroupBy(context.globalState.get<GroupBy>(GROUP_BY_KEY) ?? GroupBy.FILE)

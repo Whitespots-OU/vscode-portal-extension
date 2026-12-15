@@ -2,9 +2,7 @@ import type {AssetField} from './Asset'
 import type {CVSSVectorWithScore} from './CVSS'
 import type {ProductLite} from './Product'
 
-import {workspace} from 'vscode'
-
-import {join} from 'path'
+import {Uri, workspace} from 'vscode'
 
 import {type Severity} from './Severity'
 import {TriageStatus} from './TriageStatus'
@@ -35,6 +33,7 @@ type FindingJira = {
 type FindingExtend = {
   line_text: string
   language: string | undefined
+  root?: string
 }
 
 export type Finding = {
@@ -106,8 +105,14 @@ export type Finding = {
   cwe_set: number[]
 } & FindingJira & Record<AssetField, string> & FindingExtend
 
-export const getFindingAbsolutePath = (value: Finding): string | null => {
-  if (!workspace.workspaceFolders || value.file_path === null) return null
+export const getFindingRoot = (value: Finding): Uri | undefined => {
+  return value.root ? Uri.parse(value.root) : workspace.workspaceFolders?.[0]?.uri
+}
 
-  return join(workspace.workspaceFolders[0].uri.fsPath, value.file_path)
+export const getFindingUri = (value: Finding): Uri | null => {
+  const root = getFindingRoot(value)
+
+  if (!root || value.file_path === null) return null
+
+  return Uri.joinPath(root, value.file_path)
 }

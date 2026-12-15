@@ -4,6 +4,8 @@ import {type Plugin, build, resolveConfig} from 'vite'
 import {copyFile, mkdir, readdir, stat, writeFile} from 'fs/promises'
 import {join, resolve} from 'path'
 
+import {BRAND, alias, brandDir, brandReadme} from './brand'
+
 import packageJson from '../package.json' with { type: 'json' }
 
 const SOURCE = 'src/package.ts'
@@ -40,6 +42,7 @@ export const pluginPackage: Plugin = {
     try {
       const result = await build({
         configFile: false,
+        resolve: {alias},
         build: {
           lib: {
             entry: resolve(SOURCE),
@@ -87,7 +90,7 @@ export const pluginPackage: Plugin = {
       console.log(`✓ ${ LICENSE } generated at: ${ outputPath }`)
 
       await copyFile(
-        resolve(README),
+        brandReadme,
         resolve(outDir, README),
       )
       console.log(`✓ ${ README } generated at: ${ outputPath }`)
@@ -102,9 +105,12 @@ extension.cjs.map
       console.log(`✓ ${ VSCODEIGNORE } generated at: ${ outputPath }`)
 
       await copyRecursive(ASSETS, resolve(outDir, ASSETS))
-      console.log(`✓ ${ ASSETS } generated at: ${ outputPath }`)
+      await copyFile(resolve(brandDir, 'logo.png'), resolve(outDir, ASSETS, 'logo.png'))
+      await copyFile(resolve(brandDir, 'activity.svg'), resolve(outDir, ASSETS, 'activity.svg'))
+      console.log(`✓ ${ ASSETS } generated at: ${ outputPath } for brand ${ BRAND }`)
     } catch (error) {
       console.error('✗ Error generating package.json:', error)
+      throw error
     }
   },
 }

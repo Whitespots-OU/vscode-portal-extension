@@ -17,7 +17,7 @@ export const severityList: Severity[] = [
 export const severityTitleMap = {
   [Severity.CRITICAL]: 'Critical',
   [Severity.HIGH]: 'High',
-  [Severity.MEDIUM]: 'Meduim',
+  [Severity.MEDIUM]: 'Medium',
   [Severity.LOW]: 'Low',
   [Severity.INFO]: 'Info',
 } as const satisfies Record<Severity, string>
@@ -37,6 +37,11 @@ export const severityTitleEmojiMap = severityList.reduce((result, item) => {
 
 export type SeverityTitleEmoji = typeof severityTitleEmojiMap[Severity]
 
-export const severityTitleEmojiMapReverse = Object.fromEntries(Object.entries(severityTitleEmojiMap).map(item => [item[1], Number(item[0])])) as {
+const legacySeverityTitles = {'🟡 Meduim': Severity.MEDIUM} as const
+
+export const severityTitleEmojiMapReverse = Object.fromEntries([
+  ...Object.entries(legacySeverityTitles),
+  ...Object.entries(severityTitleEmojiMap).map(item => [item[1], Number(item[0])]),
+]) as {
   [Key in keyof typeof severityTitleEmojiMap as typeof severityTitleEmojiMap[Key]]: Key
 }

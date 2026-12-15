@@ -54,8 +54,18 @@ export const isFindingShown = (finding: RunnerFinding): boolean => {
   return finding.in_changes && !HIDDEN_VERDICTS.includes(finding.verdict) && finding.triage_status !== 'rejected'
 }
 
-export const verdictTitle = (finding: RunnerFinding): string => {
-  const verdict = finding.verdict.replaceAll('_', ' ')
+const verdictTitleMap: Record<Verdict, string> = {
+  new: 'new',
+  known: 'already in the portal',
+  duplicate_in_report: 'duplicate',
+  auto_rejected: 'rejected by a rule',
+  auto_verified: 'verified by a rule',
+  auto_risk_accepted: 'risk accepted by a rule',
+  auto_no_action: 'no action by a rule',
+}
 
-  return finding.triage_status ? `${ verdict }, ${ finding.triage_status }` : verdict
+export const verdictTitle = (finding: RunnerFinding): string => {
+  const verdict = verdictTitleMap[finding.verdict] ?? finding.verdict.replaceAll('_', ' ')
+
+  return finding.triage_status ? `${ verdict }, ${ finding.triage_status.replaceAll('_', ' ') }` : verdict
 }

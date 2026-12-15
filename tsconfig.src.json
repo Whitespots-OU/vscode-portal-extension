@@ -1,5 +1,6 @@
 {
   "include": [
+    "brands/*/brand.json",
     "src/types/ui-kit.d.ts",
     "env.d.ts",
     "src/types/global.d.ts",
@@ -17,9 +18,14 @@
     "strict": true,
     "composite": true,
     "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "@brand/*": [
+        "./brands/whitespots/*"
       ]
     }
   },

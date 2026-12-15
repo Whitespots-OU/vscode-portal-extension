@@ -10,6 +10,7 @@
     "build": "vite build",
     "watch": "vite build --watch",
     "package": "vsce package",
+    "package:brands": "node build/packageBrands.ts",
     "type-check": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

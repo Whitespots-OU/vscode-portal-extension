@@ -1,57 +1,47 @@
-import {window, workspace} from 'vscode'
+import {type WorkspaceFolder, commands, window, workspace} from 'vscode'
+
+import {ApiError} from 'eco-vue-js/dist/utils/api'
 
 import WorkspaceState from '@/utils/WorkspaceState'
 
 import AssetApi from '@/api/modules/AssetApi'
 import FindingApi from '@/api/modules/FindingApi'
 import {type Asset, AssetType, parseGitUrl} from '@/models/Asset'
-import {getFindingAbsolutePath} from '@/models/Finding'
-import {getSettings} from '@/models/Settings'
+import {type Finding, getFindingUri} from '@/models/Finding'
+import {getPortalUrl, getSettings, isConfigured} from '@/models/Settings'
 import {severityTitleEmojiMapReverse} from '@/models/Severity'
 import {triageStatusTitleMapReverse} from '@/models/TriageStatus'
+import {CommandName, ViewName} from '@/package'
 import {getGitRemoteUrl} from '@/utils/GitConfig'
 import {outputChannel} from '@/utils/OutputChannel'
+import {PortalStatus, setPortalStatus} from '@/utils/PortalStatus'
 
 import {applyDecorationsFinding} from './DecorationsFinding'
-import {setLoading, showErrorMessage, stopLoading, treeDataProviderFinding} from './TreeDataProviderFinding'
+import {treeDataProviderFinding} from './TreeDataProviderFinding'
 
-const updateRepositoryUrl = async () => {
-  if (!workspace.workspaceFolders || workspace.workspaceFolders.length === 0) {
-    showErrorMessage('No opened workspace folders.')
-    return
-  }
+const OPEN_SETTINGS = 'Open Settings'
+const CONNECT = 'Connect'
+const SHOW_LOG = 'Show Log'
+const AUTH_FAILED = [401, 403]
 
-  const repositoryUrl = await getGitRemoteUrl(workspace.workspaceFolders[0].uri.fsPath)
+type FolderLookup =
+  | {folder: WorkspaceFolder, assets: Asset[]}
+  | {folder: WorkspaceFolder, status: PortalStatus.NO_REPOSITORY | PortalStatus.NOT_FOUND, message: string}
 
-  if (!repositoryUrl) {
-    showErrorMessage('Failed to extract repository URL from .git/config')
-    return
-  }
+const lookUpFolder = async (folder: WorkspaceFolder): Promise<FolderLookup> => {
+  const repositoryUrl = await getGitRemoteUrl(folder.uri.fsPath)
 
-  outputChannel.appendLine(`Found repository URL: ${ repositoryUrl }`)
+  if (!repositoryUrl) return {folder, status: PortalStatus.NO_REPOSITORY, message: `${ folder.name } has no git remote to look up in the portal`}
 
-  WorkspaceState.repositoryUrl = repositoryUrl
-}
-
-const updateAssetList = async () => {
-  const repositoryUrl = WorkspaceState.repositoryUrl
-
-  if (!repositoryUrl) return
+  outputChannel.appendLine(`Found repository URL for ${ folder.name }: ${ repositoryUrl }`)
 
   const parsed = parseGitUrl(repositoryUrl)
 
-  if (!parsed) {
-    const message = `Failed to parse repository URL: ${ repositoryUrl }`
-    outputChannel.appendLine(message)
-    showErrorMessage(message)
+  if (!parsed) return {folder, status: PortalStatus.NO_REPOSITORY, message: `The git remote ${ repositoryUrl } is not a repository URL the portal knows`}
 
-    return
-  }
-
-  outputChannel.appendLine('Requesting repository from portal...')
   const response = await AssetApi.getList({asset_type: AssetType.REPOSITORY, search: `${ parsed.domain } ${ parsed.path }`})
 
-  const list = response.data.results.filter(item => {
+  const assets = response.data.results.filter(item => {
     const domainIndex = item.value.indexOf(parsed.domain)
     const pathIndex = item.value.indexOf(parsed.path)
 
@@ -60,128 +50,171 @@ const updateAssetList = async () => {
     return item.value.substring(domainIndex + parsed.domain.length, pathIndex).length <= 1
   })
 
-  if (list.length === 0) {
-    WorkspaceState.assetList = []
-    WorkspaceState.findingList = []
+  if (!assets.length) return {folder, status: PortalStatus.NOT_FOUND, message: `${ parsed.path } is not an asset in the portal`}
 
-    outputChannel.appendLine('No assets for repository')
-    showErrorMessage(`Repository ${ repositoryUrl } is not found in portal`)
-    return
-  }
-
-  outputChannel.appendLine(`Found ${ list.length } asset${ list.length === 1 ? '' : 's' } for repository ${ repositoryUrl }`)
-
-  list.forEach(item => {
+  assets.forEach(item => {
     outputChannel.appendLine(item.value + (item.related_objects_meta?.product.name ? ` ( ${ item.related_objects_meta.product.name } | ${ item.related_objects_meta.product.related_objects_meta.product_type.name } )`: ''))
   })
 
-  WorkspaceState.assetList = list
+  return {folder, assets}
 }
 
-const getFindings = async (assetList: Asset[], page = 1) => {
-  const settings = getSettings()
-
-  const response = await FindingApi.getList({
-    triage_status__in: settings.filter.triageStatuses
-      .map(item => triageStatusTitleMapReverse[item])
-      .filter(item => item),
-    severity__in: settings.filter.severity
-      .map(item => severityTitleEmojiMapReverse[item])
-      .filter(item => item),
-    assets__in: {
-      [AssetType.REPOSITORY]: assetList
-        .map(item => item.value)
-        .filter((item, index, array) => array.indexOf(item) === index),
-    },
-    page,
-    slice_indexes: page === 1 ? undefined : [0, settings.filter.maxFindings - 1],
-    ordering: '-severity',
-  })
-
-  if (page === 1) {
-    WorkspaceState.findingsCount = response.data.count
-
-    treeDataProviderFinding.updateHeader()
-
-    if (response.data.results.length === 0) {
-      showErrorMessage(`No findings to show for repository ${ WorkspaceState.repositoryUrl }`)
-
-      return
-    }
+const readLine = async (finding: Finding) => {
+  if (finding.line === null) {
+    finding.line_text = '[Line is not provided]'
+    return
   }
 
-  const message = `Findings: ${ response.data.count }`
-  outputChannel.appendLine(message)
+  const uri = getFindingUri(finding)
 
-  for (const finding of response.data.results) {
-    if (finding.line === null) {
-      finding.line_text = '[Line is not provided]'
-      continue
-    }
-
-    const path = getFindingAbsolutePath(finding)
-
-    if (!path) {
-      finding.line_text = '[File path is not provided]'
-      continue
-    }
-
-    try {
-      const document = await workspace.openTextDocument(path)
-
-      finding.language = document.languageId
-
-      if (finding.line - 1 <= document.lineCount) {
-        finding.line_text = document.lineAt(finding.line - 1).text
-      } else {
-        finding.line_text = '[Line out of range]'
-      }
-    } catch (err) {
-      finding.line_text = '[File not found or unreadable]'
-    }
+  if (!uri) {
+    finding.line_text = '[File path is not provided]'
+    return
   }
 
-  if (page === 1) WorkspaceState.findingList = response.data.results
-  else WorkspaceState.findingList.push(...response.data.results)
+  try {
+    const document = await workspace.openTextDocument(uri)
+
+    finding.language = document.languageId
+    finding.line_text = finding.line - 1 <= document.lineCount ? document.lineAt(finding.line - 1).text : '[Line out of range]'
+  } catch {
+    finding.line_text = '[File not found or unreadable]'
+  }
+}
+
+const showFindings = (findings: Finding[], count: number) => {
+  WorkspaceState.findingList = findings
+  WorkspaceState.findingsCount = count
 
   treeDataProviderFinding.updateList()
 
   applyDecorationsFinding()
+}
 
-  if (response.data.pages_count > page) {
-    await getFindings(assetList, page + 1)
+const getFindings = async (folder: WorkspaceFolder, assets: Asset[], collected: Finding[], countBefore: number): Promise<number> => {
+  const settings = getSettings()
+  let count = 0
+
+  for (let page = 1, pages = 1; page <= pages; page++) {
+    const response = await FindingApi.getList({
+      triage_status__in: settings.filter.triageStatuses
+        .map(item => triageStatusTitleMapReverse[item])
+        .filter(item => item),
+      severity__in: settings.filter.severity
+        .map(item => severityTitleEmojiMapReverse[item])
+        .filter(item => item !== undefined),
+      assets__in: {
+        [AssetType.REPOSITORY]: assets
+          .map(item => item.value)
+          .filter((item, index, array) => array.indexOf(item) === index),
+      },
+      page,
+      slice_indexes: page === 1 ? undefined : [0, settings.filter.maxFindings - 1],
+      ordering: '-severity',
+    })
+
+    if (page === 1) count = response.data.count
+    pages = response.data.pages_count
+
+    outputChannel.appendLine(`Findings for ${ folder.name }: ${ response.data.count }`)
+
+    for (const finding of response.data.results) {
+      finding.root = folder.uri.toString()
+      await readLine(finding)
+    }
+
+    collected.push(...response.data.results)
+
+    showFindings(collected, countBefore + count)
   }
+
+  return count
 }
 
-const updateFindingList = async () => {
-  const assetList = WorkspaceState.assetList
+type FolderFound = Extract<FolderLookup, {assets: Asset[]}>
 
-  if (!assetList.length) return
+type FolderMissing = Exclude<FolderLookup, FolderFound>
 
-  outputChannel.appendLine('Requesting findings...')
-
-  await getFindings(assetList)
-
-  outputChannel.appendLine('Vulnerability checking completed')
-}
+const isFound = (lookup: FolderLookup): lookup is FolderFound => 'assets' in lookup
 
 const doUpdate = async () => {
   outputChannel.appendLine('Start vulnerability checking')
 
-  setLoading()
+  setPortalStatus(PortalStatus.LOADING)
 
-  await updateRepositoryUrl()
+  const folders = workspace.workspaceFolders ?? []
 
-  await updateAssetList()
+  if (!folders.length) {
+    setPortalStatus(PortalStatus.NO_REPOSITORY, 'Open a git repository to see its findings')
+    return
+  }
 
-  await updateFindingList()
+  const lookups = await Promise.all(folders.map(lookUpFolder))
+  const found = lookups.filter(isFound)
+  const missing = lookups.filter((lookup): lookup is FolderMissing => !isFound(lookup))
 
-  stopLoading()
+  missing.forEach(lookup => outputChannel.appendLine(lookup.message))
+
+  if (!found.length) {
+    showFindings([], 0)
+
+    const notFound = missing.find(lookup => lookup.status === PortalStatus.NOT_FOUND)
+
+    if (folders.length === 1) setPortalStatus(missing[0].status, missing[0].message)
+    else setPortalStatus(notFound ? PortalStatus.NOT_FOUND : PortalStatus.NO_REPOSITORY, notFound ? 'None of the folders is in the portal' : 'None of the folders has a git remote')
+
+    return
+  }
+
+  const collected: Finding[] = []
+  let count = 0
+
+  for (const {folder, assets} of found) count += await getFindings(folder, assets, collected, count)
+
+  showFindings(collected, count)
+
+  setPortalStatus(PortalStatus.LOADED, missing.length ? `Not in the portal: ${ missing.map(lookup => lookup.folder.name).join(', ') }` : undefined)
+
+  outputChannel.appendLine('Vulnerability checking completed')
+}
+
+const reportError = (error: unknown) => {
+  const status = error instanceof ApiError ? error.response.status : undefined
+  const portalUrl = getPortalUrl()
+
+  outputChannel.appendLine(`Failed to load findings: ${ error instanceof Error ? error.message : JSON.stringify(error) }`)
+
+  if (status !== undefined && AUTH_FAILED.includes(status)) {
+    setPortalStatus(PortalStatus.FAILED, 'The portal did not accept the token')
+    window.showErrorMessage(`${ portalUrl } did not accept the token. Connect again with a token from your profile in the portal.`, CONNECT)
+      .then(selection => {
+        if (selection) commands.executeCommand(CommandName.CONNECT)
+      })
+    return
+  }
+
+  const message = status === undefined ? `Could not reach ${ portalUrl }` : `The portal answered ${ status }`
+
+  setPortalStatus(PortalStatus.FAILED, message)
+  window.showErrorMessage(`Failed to load findings: ${ message }.`, OPEN_SETTINGS, SHOW_LOG)
+    .then(selection => {
+      if (selection === OPEN_SETTINGS) commands.executeCommand(CommandName.CONFIGURE)
+      if (selection === SHOW_LOG) outputChannel.show()
+    })
+}
+
+export const updateConfiguredContext = () => {
+  const configured = isConfigured()
+
+  commands.executeCommand('setContext', 'portal.configured', configured)
+  treeDataProviderFinding.updateHeader()
+
+  return configured
 }
 
 export const checkFindings = async () => {
-  return await doUpdate()
-    .catch(error => {
-      window.showErrorMessage(`Error:\n${ JSON.stringify(error, null, 2) }`)
-    })
+  if (!updateConfiguredContext()) return
+
+  await window.withProgress({location: {viewId: ViewName.FINDINGS}}, doUpdate)
+    .then(undefined, reportError)
 }
