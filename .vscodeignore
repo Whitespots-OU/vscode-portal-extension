@@ -1,5 +1,4 @@
 .vscode/**
-.vscode-test/**
 out/**
 node_modules/**
 src/**
@@ -14,7 +13,6 @@ vsc-extension-quickstart.md
 **/eslint.config.js
 **/*.map
 **/*.ts
-**/.vscode-test.*
 build/**
 .github
 package.json
