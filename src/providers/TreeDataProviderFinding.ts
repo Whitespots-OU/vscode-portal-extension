@@ -9,6 +9,8 @@ import {triageStatusTitleMap} from '@/models/TriageStatus'
 import {CommandName, ViewName} from '@/package'
 import {
   type LocalScanFinding,
+  type LocalScanJob,
+  LocalScanJobStatus,
   LocalScanStatus,
   compareLocalFindings,
   countLabel,
@@ -54,6 +56,8 @@ type Node =
   | {kind: 'severity', section: Section.PORTAL, severity: Severity, findings: Finding[]}
   | {kind: 'local', finding: LocalScanFinding}
   | {kind: 'portal', finding: Finding}
+  | {kind: 'progress'}
+  | {kind: 'job', job: LocalScanJob}
   | {kind: 'notice', notice: Notice}
 
 const SHOW_LOG: Command = {command: CommandName.SHOW_RUNNER_LOG, title: 'Show local scan log'}
@@ -149,7 +153,7 @@ const localNotices = (): Notice[] => {
     case LocalScanStatus.IDLE:
       return [{label: 'Scan your changes', icon: new ThemeIcon('play'), tooltip: 'Run auditor-cli on your uncommitted changes and check what it finds against the portal', command: SCAN}]
     case LocalScanStatus.RUNNING:
-      return [{label: ['Scanning', localScanProgress()].filter(Boolean).join(' · '), icon: new ThemeIcon('sync~spin'), description: localScanActivity(), tooltip: 'Show the auditor-cli log', command: SHOW_LOG}]
+      return []
     case LocalScanStatus.CANCELLED:
       return [{label: 'Scan cancelled', icon: new ThemeIcon('circle-slash'), description: 'scan again', command: SCAN}]
     case LocalScanStatus.FAILED:
@@ -161,6 +165,43 @@ const localNotices = (): Notice[] => {
       if (!localScan.findings.length) return [{label: 'No findings in your changes', icon: passIcon()}]
 
       return outdatedLocalFindings() ? [{label: 'Scan again to check your edits', icon: new ThemeIcon('play'), command: SCAN}] : []
+  }
+}
+
+const jobIcon = (job: LocalScanJob): ThemeIcon => {
+  switch (job.status) {
+    case LocalScanJobStatus.WAITING:
+      return new ThemeIcon('circle-outline')
+    case LocalScanJobStatus.DOWNLOADING:
+      return new ThemeIcon('cloud-download')
+    case LocalScanJobStatus.RUNNING:
+    case LocalScanJobStatus.REPORTED:
+    case LocalScanJobStatus.CHECKING:
+      return new ThemeIcon('sync~spin')
+    case LocalScanJobStatus.FAILED:
+      return new ThemeIcon('warning', new ThemeColor('list.warningForeground'))
+    case LocalScanJobStatus.DONE:
+      return job.found?.blocking ? errorIcon() : passIcon()
+  }
+}
+
+const jobDescription = (job: LocalScanJob): string => {
+  switch (job.status) {
+    case LocalScanJobStatus.WAITING:
+      return 'waiting'
+    case LocalScanJobStatus.DOWNLOADING:
+      return 'downloading'
+    case LocalScanJobStatus.RUNNING:
+    case LocalScanJobStatus.REPORTED:
+      return 'running'
+    case LocalScanJobStatus.CHECKING:
+      return 'checking'
+    case LocalScanJobStatus.FAILED:
+      return 'failed'
+    case LocalScanJobStatus.DONE:
+      if (job.found) return job.found.count ? countLabel(job.found.count, job.found.blocking) : 'no findings'
+
+      return 'done'
   }
 }
 
@@ -210,12 +251,13 @@ const toggledElements = new Set<string>()
 
 const nodeId = (node: Node): string | undefined => {
   if (node.kind === 'section') return node.section
+  if (node.kind === 'progress') return node.kind
   if (node.kind === 'file') return `${ node.section }:${ node.uri }`
   if (node.kind === 'severity') return `${ node.section }:severity:${ node.severity }`
 }
 
 const expandedByDefault = (node: Node) => {
-  if (node.kind === 'section') return true
+  if (node.kind === 'section' || node.kind === 'progress') return true
   if (node.kind === 'severity') return node.section === Section.LOCAL || node.severity >= Severity.HIGH
 
   return node.kind === 'file' && node.section === Section.LOCAL
@@ -323,6 +365,28 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
 
         return item
       }
+      case 'progress': {
+        const item = new TreeItem(['Scanning', localScanProgress()].filter(Boolean).join(' · '), localScan.jobs.length ? collapsible(node) : TreeItemCollapsibleState.None)
+
+        item.id = localScan.jobs.length ? nodeId(node) : undefined
+        item.iconPath = new ThemeIcon('sync~spin')
+        item.description = localScan.jobs.length ? '' : localScanActivity()
+        item.tooltip = 'Show the auditor-cli log'
+        item.command = SHOW_LOG
+
+        return item
+      }
+      case 'job': {
+        const {job} = node
+        const item = new TreeItem(job.name)
+
+        item.iconPath = jobIcon(job)
+        item.description = jobDescription(job)
+        item.tooltip = job.seconds === undefined ? undefined : `Took ${ Math.round(job.seconds) }s. Show the auditor-cli log`
+        item.command = SHOW_LOG
+
+        return item
+      }
       case 'notice': {
         const {notice} = node
         const item = new TreeItem(notice.label)
@@ -348,6 +412,8 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
         return node.section === Section.LOCAL
           ? [...node.findings].sort(compareLocalFindings).map(finding => ({kind: 'local', finding}))
           : [...node.findings].sort(comparePortalFindings).map(finding => ({kind: 'portal', finding}))
+      case 'progress':
+        return localScan.jobs.map(job => ({kind: 'job', job}))
       default:
         return []
     }
@@ -372,7 +438,9 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
   }
 
   private localChildren(): Node[] {
-    return [...localNotices().map(notice => ({kind: 'notice', notice}) as const), ...this.localGroups()]
+    const progress = localScan.status === LocalScanStatus.RUNNING ? [{kind: 'progress'} as const] : []
+
+    return [...progress, ...localNotices().map(notice => ({kind: 'notice', notice}) as const), ...this.localGroups()]
   }
 
   private portalChildren(): Node[] {

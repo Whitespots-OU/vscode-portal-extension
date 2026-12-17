@@ -11,14 +11,17 @@ import './LocalScanDiagnostics'
 import {
   LocalScanStatus,
   addLocalScanFindings,
+  downloadLocalScanJob,
+  failLocalScanCheck,
   finishLocalScan,
   finishLocalScanJob,
   localScan,
   localScanActivity,
   localScanProgress,
   onDidChangeLocalScan,
+  reportLocalScanJob,
   setLocalScanJobs,
-  setLocalScanStep,
+  settledJobs,
   startLocalScan,
   startLocalScanJob,
 } from './LocalScanResults'
@@ -31,6 +34,7 @@ export enum ScanSelection {
 }
 
 const EXIT_BLOCKING = 1
+const JOB_FINISHED = 'FINISHED'
 
 const SHOW_FINDINGS = 'Show Findings'
 const SHOW_PROBLEMS = 'Show Problems'
@@ -65,8 +69,6 @@ const findWorkspaceFolder = (): WorkspaceFolder | undefined => {
   return (active && workspace.getWorkspaceFolder(active)) || workspace.workspaceFolders?.[0]
 }
 
-const imageName = (image: string): string => image.slice(image.lastIndexOf('/') + 1)
-
 type ScanResult = {
   exitCode: number | null
   cancelled: boolean
@@ -81,10 +83,11 @@ const handleEvent = (event: RunnerEvent, result: ScanResult) => {
       if (event.protocol !== RUNNER_PROTOCOL) runnerLog.appendLine(`Unexpected runner protocol ${ event.protocol }`)
       runnerLog.appendLine(`${ event.name } · ${ event.product } (${ event.repository }): ${ event.jobs.length } jobs, ${ event.changed_files } changed files`)
       event.skipped.forEach(item => runnerLog.appendLine(`skip ${ item.job }: ${ item.reason }`))
-      setLocalScanJobs(event.jobs.length)
+      setLocalScanJobs(event.jobs)
       break
     case 'image_pull':
-      setLocalScanStep(`Downloading ${ imageName(event.image) }`)
+      downloadLocalScanJob(event.job)
+      runnerLog.appendLine(`Downloading ${ event.image }`)
       break
     case 'job_started':
       startLocalScanJob(event.job)
@@ -92,19 +95,20 @@ const handleEvent = (event: RunnerEvent, result: ScanResult) => {
       break
     case 'job_finished':
       runnerLog.appendLine(`${ event.job } ${ event.status } in ${ Math.round(event.seconds ?? 0) }s`)
-      finishLocalScanJob(event.job)
+      finishLocalScanJob(event.job, event.status === JOB_FINISHED, event.seconds)
       break
     case 'log':
       runnerLog.appendLine(`[${ event.job }] ${ event.line }`)
       break
     case 'report':
-      setLocalScanStep(`Checking ${ event.scan_type } results`)
+      reportLocalScanJob(event.job)
       break
     case 'findings':
-      result.findings.push(addLocalScanFindings(event.scan_type, event.findings ?? []))
+      result.findings.push(addLocalScanFindings(event.job, event.scan_type, event.findings ?? []))
       runnerLog.appendLine(`check ${ event.scan_type }: ${ JSON.stringify(event.counts) }, ${ event.blocking } blocking`)
       break
     case 'warning':
+      if (event.job) failLocalScanCheck(event.job)
       runnerLog.appendLine(`! ${ event.message }`)
       break
     case 'error':
@@ -192,11 +196,23 @@ const reportResult = (result: ScanResult) => {
     })
 }
 
-const reportProgress = (progress: Progress<{message?: string}>) => {
+const createProgressReporter = (progress: Progress<{message?: string, increment?: number}>) => {
+  let reported = 0
+
+  return () => {
+    const total = localScan.jobs.length
+    const settled = settledJobs()
+
+    reportProgress(progress, total ? (settled - reported) / total * 100 : 0)
+    reported = settled
+  }
+}
+
+const reportProgress = (progress: Progress<{message?: string, increment?: number}>, increment: number) => {
   const message = [localScanProgress(), localScanActivity()].filter(Boolean).join(' · ')
 
-  progress.report({message})
-  showStatus(`$(sync~spin) Scanning ${ localScan.jobs ? `${ localScan.finished }/${ localScan.jobs }` : '' }`.trimEnd(), message, CommandName.SHOW_RUNNER_LOG)
+  progress.report(increment > 0 ? {message, increment} : {message})
+  showStatus(`$(sync~spin) Scanning ${ localScan.jobs.length ? `${ settledJobs() }/${ localScan.jobs.length }` : '' }`.trimEnd(), message, CommandName.SHOW_RUNNER_LOG)
 }
 
 export const showRunnerLog = () => runnerLog.show()
@@ -221,7 +237,7 @@ export const scanLocally = async (selection: ScanSelection) => {
   await window.withProgress(
     {location: ProgressLocation.Notification, title: selection === ScanSelection.STAGED ? 'Scanning staged changes' : 'Scanning your changes', cancellable: true},
     async (progress, token) => {
-      const subscription = onDidChangeLocalScan(() => reportProgress(progress))
+      const subscription = onDidChangeLocalScan(createProgressReporter(progress))
 
       const result = await (async () => {
         startLocalScan(folder.uri)

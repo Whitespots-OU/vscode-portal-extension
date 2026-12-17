@@ -22,12 +22,12 @@ const severityKeyMap: Record<Severity, keyof typeof severityColors> = {
 const changedLineDecorationMap = severityList.reduce<Record<Severity, ReturnType<typeof window.createTextEditorDecorationType>>>((result, current) => {
   result[current] = window.createTextEditorDecorationType({
     isWholeLine: false,
-    before: {
+    after: {
       contentText: '●',
       color: severityColors[severityKeyMap[current]].text,
-      margin: '0 -8px 0 0',
+      margin: '0 0 0 1ch',
     },
-    rangeBehavior: DecorationRangeBehavior.OpenClosed,
+    rangeBehavior: DecorationRangeBehavior.OpenOpen,
   })
 
   return result

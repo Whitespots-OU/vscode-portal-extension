@@ -13,15 +13,30 @@ export enum LocalScanStatus {
   FAILED = 'failed',
 }
 
+export enum LocalScanJobStatus {
+  WAITING = 'waiting',
+  DOWNLOADING = 'downloading',
+  RUNNING = 'running',
+  REPORTED = 'reported',
+  CHECKING = 'checking',
+  DONE = 'done',
+  FAILED = 'failed',
+}
+
+export type LocalScanJob = {
+  name: string
+  status: LocalScanJobStatus
+  seconds: number | undefined
+  found: {count: number, blocking: number} | undefined
+}
+
 export type LocalScanFinding = RunnerFinding & {scanType: string, severityLevel: Severity, lineText: string | undefined, outdated: boolean}
 
 type LocalScanState = {
   status: LocalScanStatus
   root: Uri | undefined
   step: string | undefined
-  jobs: number
-  finished: number
-  running: string[]
+  jobs: LocalScanJob[]
   error: string | undefined
   blocking: number
   finishedAt: Date | undefined
@@ -44,9 +59,7 @@ export const localScan: LocalScanState = {
   status: LocalScanStatus.IDLE,
   root: undefined,
   step: undefined,
-  jobs: 0,
-  finished: 0,
-  running: [],
+  jobs: [],
   error: undefined,
   blocking: 0,
   finishedAt: undefined,
@@ -62,17 +75,36 @@ const update = (values: Partial<LocalScanState>) => {
 
 export const startLocalScan = (root: Uri) => {
   editsWhileScanning.clear()
-  update({status: LocalScanStatus.RUNNING, root, step: 'Preparing auditor-cli', jobs: 0, finished: 0, running: [], error: undefined, blocking: 0, finishedAt: undefined, findings: []})
+  update({status: LocalScanStatus.RUNNING, root, step: 'Preparing auditor-cli', jobs: [], error: undefined, blocking: 0, finishedAt: undefined, findings: []})
 }
 
-export const setLocalScanStep = (step: string) => update({step})
+export const setLocalScanJobs = (names: string[]) => update({
+  jobs: names.map(name => ({name, status: LocalScanJobStatus.WAITING, seconds: undefined, found: undefined})),
+  step: undefined,
+})
 
-export const setLocalScanJobs = (jobs: number) => update({jobs, step: undefined})
+const updateJob = (name: string, values: (job: LocalScanJob) => Partial<LocalScanJob>) => {
+  update({jobs: localScan.jobs.map(job => job.name === name ? {...job, ...values(job)} : job)})
+}
 
-export const startLocalScanJob = (job: string) => update({running: [...localScan.running, job]})
+export const downloadLocalScanJob = (name: string) => updateJob(name, () => ({status: LocalScanJobStatus.DOWNLOADING}))
 
-export const finishLocalScanJob = (job: string) => {
-  update({running: localScan.running.filter(item => item !== job), finished: localScan.finished + 1})
+export const startLocalScanJob = (name: string) => updateJob(name, () => ({status: LocalScanJobStatus.RUNNING}))
+
+export const reportLocalScanJob = (name: string) => updateJob(name, () => ({status: LocalScanJobStatus.REPORTED}))
+
+const finishedStatus = (job: LocalScanJob, succeeded: boolean): LocalScanJobStatus => {
+  if (!succeeded) return LocalScanJobStatus.FAILED
+
+  return job.status === LocalScanJobStatus.REPORTED ? LocalScanJobStatus.CHECKING : LocalScanJobStatus.DONE
+}
+
+export const finishLocalScanJob = (name: string, succeeded: boolean, seconds: number | undefined) => {
+  updateJob(name, job => ({status: finishedStatus(job, succeeded), seconds}))
+}
+
+export const failLocalScanCheck = (name: string) => {
+  updateJob(name, job => job.status === LocalScanJobStatus.CHECKING ? {status: LocalScanJobStatus.FAILED} : {})
 }
 
 const readLine = (document: TextDocument, line: number): string | undefined => {
@@ -96,7 +128,9 @@ const startTracking = (finding: LocalScanFinding, document: TextDocument | undef
   finding.outdated = finding.lineText === undefined
 }
 
-export const addLocalScanFindings = async (scanType: string, list: RunnerFinding[]) => {
+const countBlocking = (findings: LocalScanFinding[]): number => findings.filter(finding => finding.blocking).length
+
+export const addLocalScanFindings = async (job: string, scanType: string, list: RunnerFinding[]) => {
   const findings = list.filter(isFindingShown).map<LocalScanFinding>(finding => ({
     ...finding,
     scanType,
@@ -110,7 +144,8 @@ export const addLocalScanFindings = async (scanType: string, list: RunnerFinding
 
   localScan.findings.push(...findings)
 
-  update({blocking: localScan.findings.filter(finding => finding.blocking).length})
+  update({blocking: countBlocking(localScan.findings)})
+  updateJob(job, () => ({status: LocalScanJobStatus.DONE, found: {count: findings.length, blocking: countBlocking(findings)}}))
 }
 
 const trackEdits = (finding: LocalScanFinding, document: TextDocument, edits: LineEdit[]): boolean => {
@@ -144,21 +179,25 @@ export const trackLocalFindings = ({document, contentChanges}: TextDocumentChang
 export const outdatedLocalFindings = (): number => localScan.findings.filter(finding => finding.outdated).length
 
 export const finishLocalScan = (status: LocalScanStatus.DONE | LocalScanStatus.CANCELLED | LocalScanStatus.FAILED, error?: string) => {
-  update({status, step: undefined, running: [], error, finishedAt: new Date()})
+  update({status, step: undefined, error, finishedAt: new Date()})
 }
 
-export const localScanProgress = (): string => {
-  if (!localScan.jobs) return ''
+const SETTLED_STATUSES = [LocalScanJobStatus.DONE, LocalScanJobStatus.FAILED]
+const ACTIVE_STATUSES = [LocalScanJobStatus.DOWNLOADING, LocalScanJobStatus.RUNNING, LocalScanJobStatus.REPORTED]
 
-  return `${ localScan.finished } of ${ localScan.jobs } jobs done`
+export const settledJobs = (): number => localScan.jobs.filter(job => SETTLED_STATUSES.includes(job.status)).length
+
+export const localScanProgress = (): string => {
+  return localScan.jobs.length ? `${ settledJobs() } of ${ localScan.jobs.length } jobs done` : ''
 }
 
 export const localScanActivity = (): string => {
-  const [first, ...others] = localScan.running
+  const [first, ...others] = localScan.jobs.filter(job => ACTIVE_STATUSES.includes(job.status))
 
-  if (!first) return localScan.step ?? ''
+  if (first) return others.length ? `${ first.name } and ${ others.length } more` : first.name
+  if (localScan.jobs.some(job => job.status === LocalScanJobStatus.CHECKING)) return 'Checking results with the portal'
 
-  return others.length ? `${ first } and ${ others.length } more` : first
+  return localScan.step ?? ''
 }
 
 export const localScanTime = (): string => {
@@ -184,7 +223,7 @@ export const removeLocalFindings = (predicate: (finding: LocalScanFinding) => bo
 
   if (findings.length === localScan.findings.length) return
 
-  update({findings, blocking: findings.filter(finding => finding.blocking).length})
+  update({findings, blocking: countBlocking(findings)})
 }
 
 export const compareLocalFindings = (a: LocalScanFinding, b: LocalScanFinding): number => {
