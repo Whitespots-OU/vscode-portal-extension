@@ -25,6 +25,7 @@ export enum LocalScanJobStatus {
 
 export type LocalScanJob = {
   name: string
+  technical: boolean
   status: LocalScanJobStatus
   seconds: number | undefined
   found: {count: number, blocking: number} | undefined
@@ -78,8 +79,8 @@ export const startLocalScan = (root: Uri) => {
   update({status: LocalScanStatus.RUNNING, root, step: 'Preparing auditor-cli', jobs: [], error: undefined, blocking: 0, finishedAt: undefined, findings: []})
 }
 
-export const setLocalScanJobs = (names: string[]) => update({
-  jobs: names.map(name => ({name, status: LocalScanJobStatus.WAITING, seconds: undefined, found: undefined})),
+export const setLocalScanJobs = (names: string[], technical: string[]) => update({
+  jobs: names.map(name => ({name, technical: technical.includes(name), status: LocalScanJobStatus.WAITING, seconds: undefined, found: undefined})),
   step: undefined,
 })
 
@@ -182,22 +183,65 @@ export const finishLocalScan = (status: LocalScanStatus.DONE | LocalScanStatus.C
   update({status, step: undefined, error, finishedAt: new Date()})
 }
 
+const NOT_STARTED_STATUSES = [LocalScanJobStatus.WAITING, LocalScanJobStatus.DOWNLOADING]
 const SETTLED_STATUSES = [LocalScanJobStatus.DONE, LocalScanJobStatus.FAILED]
 const ACTIVE_STATUSES = [LocalScanJobStatus.DOWNLOADING, LocalScanJobStatus.RUNNING, LocalScanJobStatus.REPORTED]
 
-export const settledJobs = (): number => localScan.jobs.filter(job => SETTLED_STATUSES.includes(job.status)).length
+const SCANNED_SHARE = 0.5
+
+const scannerShare = ({status}: LocalScanJob): number => {
+  if (SETTLED_STATUSES.includes(status)) return 1
+
+  return status === LocalScanJobStatus.CHECKING ? SCANNED_SHARE : 0
+}
+
+export const localScanPercent = (): number | undefined => {
+  const scanners = localScanners()
+
+  return scanners.length ? scanners.reduce((sum, job) => sum + scannerShare(job), 0) / scanners.length * 100 : undefined
+}
+
+const PREPARING_CODE = 'Preparing your code'
+const PREPARING_NEXT = 'Preparing the next scanners'
+
+export const localScanners = (): LocalScanJob[] => localScan.jobs.filter(job => !job.technical)
+
+export const listedJobs = (): LocalScanJob[] => localScan.jobs.filter(job => !job.technical || job.status === LocalScanJobStatus.FAILED)
+
+export const settledScanners = (): number => localScanners().filter(job => SETTLED_STATUSES.includes(job.status)).length
+
+const preparation = (): string | undefined => {
+  const scanners = localScanners()
+
+  if (!localScan.jobs.some(job => job.technical && ACTIVE_STATUSES.includes(job.status))) return undefined
+  if (scanners.some(job => job.status === LocalScanJobStatus.RUNNING)) return undefined
+
+  return scanners.every(job => NOT_STARTED_STATUSES.includes(job.status)) ? PREPARING_CODE : PREPARING_NEXT
+}
 
 export const localScanProgress = (): string => {
-  return localScan.jobs.length ? `${ settledJobs() } of ${ localScan.jobs.length } jobs done` : ''
+  const scanners = localScanners()
+
+  return scanners.length && preparation() !== PREPARING_CODE ? `${ settledScanners() } of ${ scanners.length } scanners done` : ''
 }
 
 export const localScanActivity = (): string => {
-  const [first, ...others] = localScan.jobs.filter(job => ACTIVE_STATUSES.includes(job.status))
+  const [first, ...others] = localScanners().filter(job => ACTIVE_STATUSES.includes(job.status))
+  const preparing = preparation()
 
+  if (preparing) return preparing
   if (first) return others.length ? `${ first.name } and ${ others.length } more` : first.name
   if (localScan.jobs.some(job => job.status === LocalScanJobStatus.CHECKING)) return 'Checking results with the portal'
 
   return localScan.step ?? ''
+}
+
+export const localScanTitle = (): string => {
+  return preparation() === PREPARING_CODE ? PREPARING_CODE : ['Scanning', localScanProgress()].filter(Boolean).join(' · ')
+}
+
+export const localScanDetail = (): string => {
+  return localScan.jobs.length ? preparation() === PREPARING_NEXT ? PREPARING_NEXT : '' : localScanActivity()
 }
 
 export const localScanTime = (): string => {

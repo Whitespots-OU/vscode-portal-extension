@@ -17,11 +17,13 @@ import {
   finishLocalScanJob,
   localScan,
   localScanActivity,
+  localScanPercent,
   localScanProgress,
+  localScanners,
   onDidChangeLocalScan,
   reportLocalScanJob,
   setLocalScanJobs,
-  settledJobs,
+  settledScanners,
   startLocalScan,
   startLocalScanJob,
 } from './LocalScanResults'
@@ -35,6 +37,7 @@ export enum ScanSelection {
 
 const EXIT_BLOCKING = 1
 const JOB_FINISHED = 'FINISHED'
+const STOPPED = 'stopped: '
 
 const SHOW_FINDINGS = 'Show Findings'
 const SHOW_PROBLEMS = 'Show Problems'
@@ -74,6 +77,7 @@ type ScanResult = {
   cancelled: boolean
   blocking: number
   errors: string[]
+  warnings: string[]
   findings: Promise<void>[]
 }
 
@@ -83,7 +87,7 @@ const handleEvent = (event: RunnerEvent, result: ScanResult) => {
       if (event.protocol !== RUNNER_PROTOCOL) runnerLog.appendLine(`Unexpected runner protocol ${ event.protocol }`)
       runnerLog.appendLine(`${ event.name } · ${ event.product } (${ event.repository }): ${ event.jobs.length } jobs, ${ event.changed_files } changed files`)
       event.skipped.forEach(item => runnerLog.appendLine(`skip ${ item.job }: ${ item.reason }`))
-      setLocalScanJobs(event.jobs)
+      setLocalScanJobs(event.jobs, event.technical_jobs ?? [])
       break
     case 'image_pull':
       downloadLocalScanJob(event.job)
@@ -109,6 +113,7 @@ const handleEvent = (event: RunnerEvent, result: ScanResult) => {
       break
     case 'warning':
       if (event.job) failLocalScanCheck(event.job)
+      result.warnings.push(event.message)
       runnerLog.appendLine(`! ${ event.message }`)
       break
     case 'error':
@@ -117,6 +122,7 @@ const handleEvent = (event: RunnerEvent, result: ScanResult) => {
       break
     case 'done':
       result.blocking = event.blocking
+      if (event.status.startsWith(STOPPED)) result.errors.push(event.status.slice(STOPPED.length))
       runnerLog.appendLine(`${ event.status }: ${ event.reports } reports in ${ event.reports_dir }`)
       break
   }
@@ -126,7 +132,7 @@ const runScan = (runner: string, folder: WorkspaceFolder, selection: ScanSelecti
   return new Promise<ScanResult>((resolve, reject) => {
     const args = ['run', '--json', ...(selection === ScanSelection.STAGED ? ['--staged'] : [])]
     const child = spawn(runner, args, {cwd: folder.uri.fsPath, env: runnerEnv()})
-    const result: ScanResult = {exitCode: null, cancelled: false, blocking: 0, errors: [], findings: []}
+    const result: ScanResult = {exitCode: null, cancelled: false, blocking: 0, errors: [], warnings: [], findings: []}
 
     token.onCancellationRequested(() => {
       result.cancelled = true
@@ -150,7 +156,7 @@ const runScan = (runner: string, folder: WorkspaceFolder, selection: ScanSelecti
   })
 }
 
-const failureMessage = (result: ScanResult) => result.errors.at(-1) ?? `auditor-cli exited with ${ result.exitCode }`
+const failureMessage = (result: ScanResult) => result.errors.at(-1) ?? result.warnings.at(-1) ?? `auditor-cli exited with ${ result.exitCode }`
 
 const reportFailure = (message: string) => {
   finishLocalScan(LocalScanStatus.FAILED, message)
@@ -200,19 +206,18 @@ const createProgressReporter = (progress: Progress<{message?: string, increment?
   let reported = 0
 
   return () => {
-    const total = localScan.jobs.length
-    const settled = settledJobs()
+    const percent = localScanPercent()
 
-    reportProgress(progress, total ? (settled - reported) / total * 100 : 0)
-    reported = settled
+    reportProgress(progress, percent === undefined ? undefined : percent - reported)
+    reported = percent ?? 0
   }
 }
 
-const reportProgress = (progress: Progress<{message?: string, increment?: number}>, increment: number) => {
+const reportProgress = (progress: Progress<{message?: string, increment?: number}>, increment: number | undefined) => {
   const message = [localScanProgress(), localScanActivity()].filter(Boolean).join(' · ')
 
-  progress.report(increment > 0 ? {message, increment} : {message})
-  showStatus(`$(sync~spin) Scanning ${ localScan.jobs.length ? `${ settledJobs() }/${ localScan.jobs.length }` : '' }`.trimEnd(), message, CommandName.SHOW_RUNNER_LOG)
+  progress.report({message, increment})
+  showStatus(`$(sync~spin) Scanning ${ localScanners().length ? `${ settledScanners() }/${ localScanners().length }` : '' }`.trimEnd(), message, CommandName.SHOW_RUNNER_LOG)
 }
 
 export const showRunnerLog = () => runnerLog.show()

@@ -28,7 +28,7 @@ export type RunnerFinding = {
 }
 
 export type RunnerEvent =
-  | {event: 'plan', protocol: string, name: string, product: string, repository: string, selection: string, jobs: string[], skipped: {job: string, reason: string}[], changed_files: number, run_dir: string}
+  | {event: 'plan', protocol: string, name: string, product: string, repository: string, selection: string, jobs: string[], technical_jobs?: string[], skipped: {job: string, reason: string}[], changed_files: number, run_dir: string}
   | {event: 'image_pull', job: string, image: string}
   | {event: 'job_started', job: string, image: string}
   | {event: 'job_finished', job: string, status: string, exit_code?: number, seconds?: number}

@@ -14,12 +14,13 @@ import {
   LocalScanStatus,
   compareLocalFindings,
   countLabel,
+  listedJobs,
   localFindingIds,
   localFindingUri,
   localScan,
-  localScanActivity,
-  localScanProgress,
+  localScanDetail,
   localScanTime,
+  localScanTitle,
   onDidChangeLocalScan,
   outdatedLocalFindings,
 } from '@/runner/LocalScanResults'
@@ -366,11 +367,11 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
         return item
       }
       case 'progress': {
-        const item = new TreeItem(['Scanning', localScanProgress()].filter(Boolean).join(' · '), localScan.jobs.length ? collapsible(node) : TreeItemCollapsibleState.None)
+        const item = new TreeItem(localScanTitle(), localScan.jobs.length ? collapsible(node) : TreeItemCollapsibleState.None)
 
         item.id = localScan.jobs.length ? nodeId(node) : undefined
         item.iconPath = new ThemeIcon('sync~spin')
-        item.description = localScan.jobs.length ? '' : localScanActivity()
+        item.description = localScanDetail()
         item.tooltip = 'Show the auditor-cli log'
         item.command = SHOW_LOG
 
@@ -413,7 +414,7 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
           ? [...node.findings].sort(compareLocalFindings).map(finding => ({kind: 'local', finding}))
           : [...node.findings].sort(comparePortalFindings).map(finding => ({kind: 'portal', finding}))
       case 'progress':
-        return localScan.jobs.map(job => ({kind: 'job', job}))
+        return listedJobs().map(job => ({kind: 'job', job}))
       default:
         return []
     }
