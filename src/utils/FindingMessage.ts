@@ -3,6 +3,7 @@ import type {LocalScanFinding} from '@/runner/LocalScanResults'
 
 import {MarkdownString} from 'vscode'
 
+import {OUTDATED} from '@/models/Finding'
 import {type Severity, severityEmojiMap, severityTitleMap} from '@/models/Severity'
 import {triageStatusTitleMap} from '@/models/TriageStatus'
 import {findingActionLinks} from '@/providers/FindingActions'
@@ -22,7 +23,7 @@ export const getFindingHoverMessage = (value: Finding, outdated: boolean, prefix
   const facts = [
     severityLabel(value.severity),
     triageStatusTitleMap[value.current_sla_level],
-    outdated ? 'the line changed since the scan' : '',
+    outdated ? OUTDATED : '',
   ]
 
   return hover([
@@ -37,6 +38,7 @@ export const getLocalFindingHoverMessage = (value: LocalScanFinding, {prefix = '
     severityLabel(value.severityLevel),
     value.blocking ? '**Blocking**' : '',
     verdictTitle(value),
+    value.outdated ? OUTDATED : '',
   ]
 
   return hover([

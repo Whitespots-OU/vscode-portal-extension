@@ -75,7 +75,7 @@ const addLocalEntries = (result: Map<number, LineEntry[]>, findings: LocalScanFi
 
     result.set(finding.line, [...result.get(finding.line) ?? [], {
       severity: finding.severityLevel,
-      outdated: false,
+      outdated: finding.outdated,
       message: prefix => getLocalFindingHoverMessage(finding, {prefix}),
     }])
   }

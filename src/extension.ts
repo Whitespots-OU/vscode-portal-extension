@@ -14,6 +14,7 @@ import {registerFixWithAi} from './providers/FixWithAi'
 import {registerRejectFinding} from './providers/RejectFinding'
 import {GroupBy, restoreGroupBy, setGroupBy} from './providers/TreeDataProviderFinding'
 import {ScanSelection, installPreCommitHook, scanLocally, showRunnerLog} from './runner/LocalScan'
+import {trackLocalFindings} from './runner/LocalScanResults'
 import {setContext} from './utils/Context'
 import {outputChannel} from './utils/OutputChannel'
 
@@ -84,6 +85,8 @@ export async function activate(context: ExtensionContext) {
   window.onDidChangeActiveTextEditor(applyDecorationsFinding, null, context.subscriptions)
 
   workspace.onDidChangeTextDocument(e => {
+    trackLocalFindings(e)
+
     const editor = window.activeTextEditor
 
     if (!editor || (e.document !== editor.document)) return

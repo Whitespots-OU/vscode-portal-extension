@@ -109,6 +109,8 @@ export const getFindingRoot = (value: Finding): Uri | undefined => {
   return value.root ? Uri.parse(value.root) : workspace.workspaceFolders?.[0]?.uri
 }
 
+export const OUTDATED = 'the line changed since the scan'
+
 export const getFindingUri = (value: Finding): Uri | null => {
   const root = getFindingRoot(value)
 

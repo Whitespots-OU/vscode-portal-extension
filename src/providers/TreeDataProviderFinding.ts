@@ -19,6 +19,7 @@ import {
   localScanProgress,
   localScanTime,
   onDidChangeLocalScan,
+  outdatedLocalFindings,
 } from '@/runner/LocalScanResults'
 import {verdictTitle} from '@/runner/RunnerEvents'
 import {context} from '@/utils/Context'
@@ -157,7 +158,9 @@ const localNotices = (): Notice[] => {
         {label: 'Scan again', icon: new ThemeIcon('play'), command: SCAN},
       ]
     case LocalScanStatus.DONE:
-      return localScan.findings.length ? [] : [{label: 'No findings in your changes', icon: passIcon()}]
+      if (!localScan.findings.length) return [{label: 'No findings in your changes', icon: passIcon()}]
+
+      return outdatedLocalFindings() ? [{label: 'Scan again to check your edits', icon: new ThemeIcon('play'), command: SCAN}] : []
   }
 }
 
@@ -301,7 +304,7 @@ class TreeDataProviderFinding implements TreeDataProvider<Node> {
         const item = new TreeItem(finding.name)
 
         item.iconPath = localFindingIcon(finding)
-        item.description = findingDescription(localFindingUri(finding), finding.line, finding.severityLevel, verdictTitle(finding))
+        item.description = findingDescription(localFindingUri(finding), finding.line, finding.severityLevel, verdictTitle(finding), ...finding.outdated ? ['line changed'] : [])
         item.tooltip = getLocalFindingHoverMessage(finding, {named: true})
         item.command = getCommandLocalFindingOpen(finding)
         item.contextValue = findingContextValue(node)

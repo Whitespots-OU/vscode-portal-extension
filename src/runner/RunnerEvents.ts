@@ -15,6 +15,7 @@ export type RunnerFinding = {
   description?: string
   severity: string
   file_path: string | null
+  local_path?: string
   line: number | null
   dependency: string | null
   vulnerable_url: string | null

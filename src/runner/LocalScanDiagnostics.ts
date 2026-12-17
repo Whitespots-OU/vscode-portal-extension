@@ -40,7 +40,7 @@ const updateDiagnostics = () => {
   const byFile = new Map<string, Diagnostic[]>()
 
   for (const finding of localScan.findings) {
-    const uri = finding.blocking ? localFindingUri(finding)?.toString() : undefined
+    const uri = finding.blocking && !finding.outdated ? localFindingUri(finding)?.toString() : undefined
 
     if (uri) byFile.set(uri, [...byFile.get(uri) ?? [], toDiagnostic(finding)])
   }

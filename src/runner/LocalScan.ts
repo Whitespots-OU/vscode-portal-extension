@@ -72,6 +72,7 @@ type ScanResult = {
   cancelled: boolean
   blocking: number
   errors: string[]
+  findings: Promise<void>[]
 }
 
 const handleEvent = (event: RunnerEvent, result: ScanResult) => {
@@ -100,7 +101,7 @@ const handleEvent = (event: RunnerEvent, result: ScanResult) => {
       setLocalScanStep(`Checking ${ event.scan_type } results`)
       break
     case 'findings':
-      addLocalScanFindings(event.scan_type, event.findings ?? [])
+      result.findings.push(addLocalScanFindings(event.scan_type, event.findings ?? []))
       runnerLog.appendLine(`check ${ event.scan_type }: ${ JSON.stringify(event.counts) }, ${ event.blocking } blocking`)
       break
     case 'warning':
@@ -121,7 +122,7 @@ const runScan = (runner: string, folder: WorkspaceFolder, selection: ScanSelecti
   return new Promise<ScanResult>((resolve, reject) => {
     const args = ['run', '--json', ...(selection === ScanSelection.STAGED ? ['--staged'] : [])]
     const child = spawn(runner, args, {cwd: folder.uri.fsPath, env: runnerEnv()})
-    const result: ScanResult = {exitCode: null, cancelled: false, blocking: 0, errors: []}
+    const result: ScanResult = {exitCode: null, cancelled: false, blocking: 0, errors: [], findings: []}
 
     token.onCancellationRequested(() => {
       result.cancelled = true
@@ -140,7 +141,7 @@ const runScan = (runner: string, folder: WorkspaceFolder, selection: ScanSelecti
     child.on('error', reject)
     child.on('close', code => {
       result.exitCode = code
-      resolve(result)
+      Promise.all(result.findings).then(() => resolve(result), reject)
     })
   })
 }

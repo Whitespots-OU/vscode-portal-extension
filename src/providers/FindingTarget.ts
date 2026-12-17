@@ -3,7 +3,7 @@ import type {LocalScanFinding} from '@/runner/LocalScanResults'
 
 import {type Uri} from 'vscode'
 
-import {getFindingUri} from '@/models/Finding'
+import {OUTDATED, getFindingUri} from '@/models/Finding'
 import {type Severity} from '@/models/Severity'
 import {TriageStatus, triageStatusTitleMap} from '@/models/TriageStatus'
 import {localFindingUri} from '@/runner/LocalScanResults'
@@ -28,7 +28,7 @@ export const findingFacts = (target: FindingTarget): FindingFacts => target.kind
   ? {
     name: target.finding.name,
     severity: target.finding.severityLevel,
-    status: [target.finding.blocking ? 'Blocking' : '', verdictTitle(target.finding)].filter(Boolean).join(' · '),
+    status: [target.finding.blocking ? 'Blocking' : '', verdictTitle(target.finding), target.finding.outdated ? OUTDATED : ''].filter(Boolean).join(' · '),
     scanner: target.finding.scanType,
     filePath: target.finding.file_path,
     line: target.finding.line,
